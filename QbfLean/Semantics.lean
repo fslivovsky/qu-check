@@ -20,8 +20,6 @@ import QbfLean.Syntax
 
 namespace Qbf
 
-open Std.Sat
-
 /-! ## Assignments -/
 
 /--
@@ -271,7 +269,7 @@ theorem evalPrefix_of_allEx (p : Prefix) (hp : ∀ qx ∈ p, qx.1 = Quant.ex)
 **A closed purely existential QBF is true iff its matrix is satisfiable.**
 
 This is the sanity check that our prefix semantics really does generalise SAT.
-`CNF.Sat τ φ` is core's `CNF.eval τ φ = true`.
+`CNF.Sat τ φ` is `CNF.eval τ φ = true`.
 -/
 theorem QBF.true_iff_sat (Φ : QBF) (hcl : Φ.Closed) (hp : ∀ qx ∈ Φ.pre, qx.1 = Quant.ex) :
     Φ.True ↔ ∃ τ : Assignment, CNF.Sat τ Φ.matrix := by

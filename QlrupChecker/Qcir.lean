@@ -31,7 +31,7 @@ import Std.Data.HashMap
 
 namespace Qlrup
 
-open Qbf Std.Sat
+open Qbf
 
 /-- `omega`, after unfolding `Var` (which hides `Nat` from it). -/
 macro "vomega" : tactic => `(tactic| ((try simp only [Qbf.Var] at *); omega))

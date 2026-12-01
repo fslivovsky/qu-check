@@ -6,26 +6,20 @@ what it *means*.
 
 We deliberately stay close to QDIMACS and to the Q-resolution literature: a QBF is a
 quantifier **prefix** (a list of quantified variables) together with a **matrix** in CNF.
-We reuse Lean core's `Std.Sat.CNF` for the matrix, so we inherit its lemmas for free
-and stay compatible with the verified LRAT machinery behind `bv_decide`.
+The matrix is a `CNF Var` as defined in `QbfLean/CNF.lean` (a copy of the list-based
+CNF formulas in Lean core's `Std.Sat.CNF` before v4.36).
 
 Lean notes for newcomers are marked with `NOTE:`.
 -/
 
--- `import` brings another module into scope. `Std.Sat.CNF` is part of Lean core.
-import Std.Sat.CNF
+-- `import` brings another module into scope.
+import QbfLean.CNF
 
 /-
 NOTE: A `namespace` prefixes every declaration inside it, so `Var` below is really
 `Qbf.Var`. It keeps our names from colliding with core/Mathlib names.
 -/
 namespace Qbf
-
-/-
-NOTE: `open X` lets us write `CNF` instead of `Std.Sat.CNF`. It only affects name
-resolution in this file — nothing is imported or re-exported.
--/
-open Std.Sat
 
 /-! ## Variables and quantifiers -/
 
@@ -161,7 +155,7 @@ NOTE: `structure` declares a record type. It automatically generates the project
 `Φ.pre` and `Φ.matrix`, and lets you build values with anonymous-constructor notation
 `⟨p, φ⟩` or with `{ pre := p, matrix := φ }`.
 
-`CNF Var` comes from Lean core: it wraps an `Array` of clauses, where a clause is a
+`CNF Var` (from `QbfLean/CNF.lean`) wraps an `Array` of clauses, where a clause is a
 `List (Literal Var)` and `Literal Var = Var × Bool`, with `true` meaning positive
 polarity. So the clause `x₀ ∨ ¬x₁` is `[(0, true), (1, false)]`.
 -/
@@ -177,7 +171,7 @@ namespace QBF
 Every variable occurring in the matrix is bound by the prefix, i.e. the QBF is closed.
 
 NOTE: this is a `Prop` (a proposition), not a `Bool`. Propositions are the things you
-prove; `Bool`s are the things you compute. `CNF.VarMem v φ` is core's "`v` occurs in
+prove; `Bool`s are the things you compute. `CNF.VarMem v φ` is "`v` occurs in
 `φ`" predicate.
 -/
 def Closed (Φ : QBF) : Prop :=
@@ -212,7 +206,7 @@ def cnfVars (φ : CNF Var) : List Var :=
   φ.clauses.toList.flatMap fun c => c.map Prod.fst
 
 /--
-Core's `Clause.Mem` is stated as "`(v, false)` or `(v, true)` occurs"; this is the more
+`CNF.Clause.Mem` is stated as "`(v, false)` or `(v, true)` occurs"; this is the more
 convenient "some literal on `v` occurs".
 -/
 theorem clause_mem_iff (v : Var) (c : CNF.Clause Var) :

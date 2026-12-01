@@ -11,7 +11,7 @@ import QlrupChecker.Check
 
 namespace Qlrup
 
-open Qbf Std.Sat Qcir
+open Qbf Qcir
 
 /-! ## Construction (not verified) -/
 

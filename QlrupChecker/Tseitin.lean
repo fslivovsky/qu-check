@@ -16,7 +16,7 @@ import QlrupChecker.Qcir
 
 namespace Qlrup
 
-open Qbf Std.Sat
+open Qbf
 
 namespace Qcir
 
@@ -289,7 +289,7 @@ theorem tseitin_evalPrefix_aux {q : Qcir} (hwf : q.wf = true) {P : Prefix}
           rcases hk with hk | hk
           · exact keep b k g hg hk
           · vomega
-        simp only [List.filter_cons, hvn, decide_true, if_true] at he
+        simp only [List.filter_cons, hvn, decide_true, ite_true] at he
         cases qt with
         | ex =>
             obtain ⟨b, hb⟩ := he

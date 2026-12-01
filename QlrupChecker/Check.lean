@@ -11,7 +11,7 @@ import Std.Data.HashMap
 
 namespace Qlrup
 
-open Qbf Std.Sat Qcir
+open Qbf Qcir
 
 /-- The clauses that have been added and not deleted, by identifier. -/
 abbrev Db := Std.HashMap Nat (List Lit)
@@ -312,7 +312,7 @@ theorem origOk_sound {q : Qcir} {gate : Nat} {C : List Lit}
           obtain ⟨hlt, hget⟩ := Array.getElem?_eq_some_iff.mp hg
           simp only [mkInsets, Array.getD, Array.size_map, hlt, dite_true, Array.getInternal_eq_getElem,
             Array.getElem_map, hget]
-          rw [if_pos hw]
+          rw [ite_eq_left hw]
         obtain ⟨D, hD, hsub⟩ := gateOk_sound hins h
         refine clause_eval_of_subset hsub (hT D (List.mem_cons_of_mem _ ?_))
         have hg' : q.gates.toList[gate - (q.numVars + 1)]? = some g := by

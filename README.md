@@ -109,6 +109,7 @@ The solver, the trimmer, and the construction of the extended prefix
 
 | File | |
 |---|---|
+| `QbfLean/CNF.lean` | CNF formulas with clauses as lists of literals (a copy of `Std.Sat.CNF` from Lean core before v4.36). |
 | `QbfLean/Syntax.lean`, `QbfLean/Semantics.lean` | **Trusted** (the parts used by `Qcir.lean`). Quantifier prefixes, assignments, and the semantics of a prefix (`evalPrefix`). |
 | `QbfLean/QRes.lean` | Q-resolution and the soundness of universal reduction (`Qbf.evalPrefix_reduce`). |
 | `Qcir.lean` | **Trusted.** Formulas, parser, semantics. |

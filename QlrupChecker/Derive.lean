@@ -16,7 +16,7 @@ import Std.Data.HashSet
 
 namespace Qlrup
 
-open Qbf Std.Sat Qcir
+open Qbf Qcir
 
 abbrev LitSet := Std.HashSet Lit
 
@@ -197,7 +197,7 @@ theorem lt_blockBound {c : Ctx} {R : List Lit} {l : Lit} (hl : l ∈ R)
   | nil => cases hl
   | cons x R ih =>
       rcases List.mem_cons.mp hl with rfl | hl
-      · simp only [blockBound, hu, Bool.false_eq_true, if_false]; omega
+      · simp only [blockBound, hu, Bool.false_eq_true, ite_false]; omega
       · have := ih hl
         simp only [blockBound]
         split <;> omega

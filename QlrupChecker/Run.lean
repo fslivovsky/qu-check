@@ -20,7 +20,7 @@ import QlrupChecker.Ext
 
 namespace Qlrup
 
-open Qbf Std.Sat Qcir
+open Qbf Qcir
 
 /-! ## The dual formula -/
 
@@ -229,7 +229,7 @@ theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
                 have hl : lits = [] := List.isEmpty_iff.mp hemp
                 subst hl
                 have hf := false_of_refuted (by rw [dual_wf]; exact hwf) hokT hT hok
-                simp only [Meaning, if_true]
+                simp only [Meaning, ite_true]
                 exact Classical.not_not.mp fun hn => hf ((dual_true e.q).mpr hn)
               · cases h
             · cases h

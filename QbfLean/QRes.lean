@@ -31,8 +31,6 @@ import QbfLean.Semantics
 
 namespace Qbf
 
-open Std.Sat
-
 /-! ## Prefix order
 
 `∀`-reduction needs to compare quantifier depths: a universal literal on `u` may be
@@ -88,7 +86,7 @@ theorem Prefix.mem_vars_of_quantOf :
       rw [Prefix.vars_cons, List.mem_cons]
       by_cases hxy : x = y
       · exact Or.inl hxy
-      · simp only [Prefix.quantOf, if_neg hxy] at h
+      · simp only [Prefix.quantOf, ite_eq_right hxy] at h
         exact Or.inr (Prefix.mem_vars_of_quantOf h)
 
 @[simp] theorem Prefix.vars_append (p₁ p₂ : Prefix) :
@@ -220,12 +218,12 @@ theorem Prefix.quantOf_of_mem :
         simp [Prefix.quantOf]
       · have hx : x ∈ Prefix.vars p := List.mem_map.mpr ⟨(q, x), htail, rfl⟩
         have hxy : x ≠ y := fun hxy => hnd.1 (hxy ▸ hx)
-        simp only [Prefix.quantOf, if_neg hxy]
+        simp only [Prefix.quantOf, ite_eq_right hxy]
         exact Prefix.quantOf_of_mem hnd.2 htail
 
 /-! ## Clauses
 
-We reuse core's `CNF.Clause Var = List (Literal Var)` with `Literal Var = Var × Bool`
+We use `CNF.Clause Var = List (Literal Var)` with `Literal Var = Var × Bool`
 (`true` = positive polarity). A handful of operations on top.
 -/
 
