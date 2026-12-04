@@ -2,9 +2,10 @@
 # QlrupChecker.Check — checking proof steps (proved)
 
 A database of clauses over the variables and gates of a formula `q`, the checks for original
-and derived clauses, and the invariant they maintain: if the Tseitin encoding of `q` is true
-under the extended prefix, then so is a CNF from which all clauses in the database follow
-(`Inv`). In particular, the empty clause cannot be derived if `q` is true (`refuted_sound`).
+and derived clauses, and the invariant they maintain (`Inv`): if `q` is true, then there is a
+function `f` of the variables such that the formula with matrix `f` is true, `f` implies the
+matrix of `q`, and `f` implies every clause in the database, read with the gates at their
+values. In particular, the empty clause cannot be derived if `q` is true (`refuted_sound`).
 -/
 import QlrupChecker.Derive
 import Std.Data.HashMap
@@ -16,34 +17,36 @@ open Qbf Qcir
 /-- The clauses that have been added and not deleted, by identifier. -/
 abbrev Db := Std.HashMap Nat (List Lit)
 
-/-- The clauses in the database do not contain complementary literals and follow from `Ψ`. -/
-def DbOk (Ψ : CNF Var) (db : Db) : Prop :=
+/-- The clauses in the database do not contain complementary literals and follow from `f`,
+with the gates at their values. -/
+def DbOk (q : Qcir) (f : Assignment → Bool) (db : Db) : Prop :=
   ∀ (id : Nat) (C : List Lit), db[id]? = some C →
-    NoTautL C ∧ ∀ τ, CNF.eval τ Ψ = true → CNF.Clause.eval τ C = true
+    NoTautL C ∧ ∀ σ, f σ = true → CNF.Clause.eval (q.extend σ) C = true
 
-theorem DbOk.mono {Ψ Ψ' : CNF Var} {db : Db} (h : DbOk Ψ db)
-    (himp : ∀ τ, CNF.eval τ Ψ' = true → CNF.eval τ Ψ = true) : DbOk Ψ' db :=
-  fun id C hC => ⟨(h id C hC).1, fun τ hτ => (h id C hC).2 τ (himp τ hτ)⟩
+theorem DbOk.mono {q : Qcir} {f f' : Assignment → Bool} {db : Db} (h : DbOk q f db)
+    (himp : ∀ σ, f' σ = true → f σ = true) : DbOk q f' db :=
+  fun id C hC => ⟨(h id C hC).1, fun σ hσ => (h id C hC).2 σ (himp σ hσ)⟩
 
-theorem DbOk.insert {Ψ : CNF Var} {db : Db} (h : DbOk Ψ db) {id : Nat} {C : List Lit}
-    (hnt : NoTautL C) (hC : ∀ τ, CNF.eval τ Ψ = true → CNF.Clause.eval τ C = true) :
-    DbOk Ψ (db.insert id C) := by
+theorem DbOk.insert {q : Qcir} {f : Assignment → Bool} {db : Db} (h : DbOk q f db) {id : Nat}
+    {C : List Lit} (hnt : NoTautL C)
+    (hC : ∀ σ, f σ = true → CNF.Clause.eval (q.extend σ) C = true) :
+    DbOk q f (db.insert id C) := by
   intro id' C' hC'
   rw [Std.HashMap.getElem?_insert] at hC'
   split at hC'
   · cases hC'; exact ⟨hnt, hC⟩
   · exact h id' C' hC'
 
-theorem DbOk.erase {Ψ : CNF Var} {db : Db} (h : DbOk Ψ db) (id : Nat) :
-    DbOk Ψ (db.erase id) := by
+theorem DbOk.erase {q : Qcir} {f : Assignment → Bool} {db : Db} (h : DbOk q f db) (id : Nat) :
+    DbOk q f (db.erase id) := by
   intro id' C' hC'
   rw [Std.HashMap.getElem?_erase] at hC'
   split at hC'
   · cases hC'
   · exact h id' C' hC'
 
-theorem DbOk.eraseMany {Ψ : CNF Var} (ids : List Nat) :
-    ∀ {db : Db}, DbOk Ψ db → DbOk Ψ (ids.foldl (fun db id => db.erase id) db) := by
+theorem DbOk.eraseMany {q : Qcir} {f : Assignment → Bool} (ids : List Nat) :
+    ∀ {db : Db}, DbOk q f db → DbOk q f (ids.foldl (fun db id => db.erase id) db) := by
   induction ids with
   | nil => intro db h; exact h
   | cons id ids ih => intro db h; exact ih (h.erase id)
@@ -62,14 +65,14 @@ theorem reduceIf_noTaut {c : Ctx} {eager : Bool} {R : LitSet} (h : NoTaut R) :
   · exact h
 
 theorem reduceIf_sound {c : Ctx} (hc : c.Valid) (eager : Bool) {R : LitSet} (hnt : NoTaut R)
-    {σ : Assignment} {Ψ : CNF Var} (hΨ : evalPrefix c.list σ Ψ)
-    (hR : ∀ τ, CNF.eval τ Ψ = true → SatBy τ R) :
-    ∃ Ψ', evalPrefix c.list σ Ψ' ∧ (∀ τ, CNF.eval τ Ψ' = true → CNF.eval τ Ψ = true) ∧
-      ∀ τ, CNF.eval τ Ψ' = true → SatBy τ (reduceIf c eager R) := by
+    {σ₀ : Assignment} {f : Assignment → Bool} (hf : evalPrefixF c.q.pre σ₀ f)
+    (hR : ∀ σ, f σ = true → SatBy (c.q.extend σ) R) :
+    ∃ f' : Assignment → Bool, evalPrefixF c.q.pre σ₀ f' ∧ (∀ σ, f' σ = true → f σ = true) ∧
+      ∀ σ, f' σ = true → SatBy (c.q.extend σ) (reduceIf c eager R) := by
   unfold reduceIf
   split
-  · exact reduceSet_sound hc hnt hΨ hR
-  · exact ⟨Ψ, hΨ, fun _ h => h, hR⟩
+  · exact reduceSet_sound hc hnt hf hR
+  · exact ⟨f, hf, fun _ h => h, hR⟩
 
 /-- Resolves `R` with the clauses `as`, in this order, reducing after each step if `eager` is
 set. -/
@@ -83,19 +86,19 @@ def chain (c : Ctx) (eager : Bool) (db : Db) : LitSet → List Nat → Option Li
       | none => none
       | some R' => chain c eager db (reduceIf c eager R') as
 
-theorem chain_sound {c : Ctx} (hc : c.Valid) {eager : Bool} {db : Db} {σ : Assignment} :
-    ∀ (as : List Nat) (R : LitSet) (Ψ : CNF Var) {R' : LitSet},
-      evalPrefix c.list σ Ψ → DbOk Ψ db → NoTaut R →
-      (∀ τ, CNF.eval τ Ψ = true → SatBy τ R) →
+theorem chain_sound {c : Ctx} (hc : c.Valid) {eager : Bool} {db : Db} {σ₀ : Assignment} :
+    ∀ (as : List Nat) (R : LitSet) (f : Assignment → Bool) {R' : LitSet},
+      evalPrefixF c.q.pre σ₀ f → DbOk c.q f db → NoTaut R →
+      (∀ σ, f σ = true → SatBy (c.q.extend σ) R) →
       chain c eager db R as = some R' →
       NoTaut R' ∧
-      ∃ Ψ', evalPrefix c.list σ Ψ' ∧ (∀ τ, CNF.eval τ Ψ' = true → CNF.eval τ Ψ = true) ∧
-        ∀ τ, CNF.eval τ Ψ' = true → SatBy τ R'
-  | [], R, Ψ, R', hΨ, _, hnt, hR, h => by
+      ∃ f' : Assignment → Bool, evalPrefixF c.q.pre σ₀ f' ∧
+        (∀ σ, f' σ = true → f σ = true) ∧ ∀ σ, f' σ = true → SatBy (c.q.extend σ) R'
+  | [], R, f, R', hf, _, hnt, hR, h => by
       simp only [chain, Option.some.injEq] at h
       subst h
-      exact ⟨hnt, Ψ, hΨ, fun _ h => h, hR⟩
-  | a :: as, R, Ψ, R', hΨ, hdb, hnt, hR, h => by
+      exact ⟨hnt, f, hf, fun _ h => h, hR⟩
+  | a :: as, R, f, R', hf, hdb, hnt, hR, h => by
       simp only [chain] at h
       split at h
       · cases h
@@ -105,12 +108,12 @@ theorem chain_sound {c : Ctx} (hc : c.Valid) {eager : Bool} {db : Db} {σ : Assi
         · rename_i R₁ hres
           obtain ⟨hAnt, hAsat⟩ := hdb a A hA
           have hnt₁ : NoTaut R₁ := resolveStep_noTaut hres hnt hAnt
-          have hR₁ : ∀ τ, CNF.eval τ Ψ = true → SatBy τ R₁ :=
-            fun τ hτ => resolveStep_sat hres (hR τ hτ) (hAsat τ hτ)
-          obtain ⟨Ψ₁, hΨ₁, himp₁, hred⟩ := reduceIf_sound hc eager hnt₁ hΨ hR₁
-          obtain ⟨hnt', Ψ₂, hΨ₂, himp₂, hfin⟩ :=
-            chain_sound hc as _ Ψ₁ hΨ₁ (hdb.mono himp₁) (reduceIf_noTaut hnt₁) hred h
-          exact ⟨hnt', Ψ₂, hΨ₂, fun τ hτ => himp₁ τ (himp₂ τ hτ), hfin⟩
+          have hR₁ : ∀ σ, f σ = true → SatBy (c.q.extend σ) R₁ :=
+            fun σ hσ => resolveStep_sat hres (hR σ hσ) (hAsat σ hσ)
+          obtain ⟨f₁, hf₁, himp₁, hred⟩ := reduceIf_sound hc eager hnt₁ hf hR₁
+          obtain ⟨hnt', f₂, hf₂, himp₂, hfin⟩ :=
+            chain_sound hc as _ f₁ hf₁ (hdb.mono himp₁) (reduceIf_noTaut hnt₁) hred h
+          exact ⟨hnt', f₂, hf₂, fun σ hσ => himp₁ σ (himp₂ σ hσ), hfin⟩
 
 /-- The clause does not contain complementary literals; `cs` is its set of literals. -/
 def noTautB (C : List Lit) (cs : LitSet) : Bool := C.all fun l => !cs.contains (negLit l)
@@ -146,12 +149,12 @@ some point may be blocked by literals that are added later. -/
 def derive (c : Ctx) (db : Db) (C : List Lit) (ants : List Nat) : Bool :=
   deriveWith c false db C ants || deriveWith c true db C ants
 
-theorem deriveWith_sound {c : Ctx} (hc : c.Valid) {eager : Bool} {db : Db} {σ : Assignment}
-    {Ψ : CNF Var} {C : List Lit} {ants : List Nat} (hΨ : evalPrefix c.list σ Ψ)
-    (hdb : DbOk Ψ db) (h : deriveWith c eager db C ants = true) :
-    NoTautL C ∧ ∃ Ψ', evalPrefix c.list σ Ψ' ∧
-      (∀ τ, CNF.eval τ Ψ' = true → CNF.eval τ Ψ = true) ∧
-      ∀ τ, CNF.eval τ Ψ' = true → CNF.Clause.eval τ C = true := by
+theorem deriveWith_sound {c : Ctx} (hc : c.Valid) {eager : Bool} {db : Db} {σ₀ : Assignment}
+    {f : Assignment → Bool} {C : List Lit} {ants : List Nat} (hf : evalPrefixF c.q.pre σ₀ f)
+    (hdb : DbOk c.q f db) (h : deriveWith c eager db C ants = true) :
+    NoTautL C ∧ ∃ f' : Assignment → Bool, evalPrefixF c.q.pre σ₀ f' ∧
+      (∀ σ, f' σ = true → f σ = true) ∧
+      ∀ σ, f' σ = true → CNF.Clause.eval (c.q.extend σ) C = true := by
   unfold deriveWith at h
   split at h
   · cases h
@@ -168,30 +171,30 @@ theorem deriveWith_sound {c : Ctx} (hc : c.Valid) {eager : Bool} {db : Db} {σ :
         have hnt₀ : NoTaut (Std.HashSet.ofList A) := by
           intro l hl hl'
           exact hAnt l (by simpa using hl) (by simpa using hl')
-        have hR₀ : ∀ τ, CNF.eval τ Ψ = true → SatBy τ (Std.HashSet.ofList A) :=
-          fun τ hτ => satBy_ofList.mpr (hAsat τ hτ)
-        obtain ⟨Ψ₁, hΨ₁, himp₁, hred⟩ := reduceIf_sound hc eager hnt₀ hΨ hR₀
-        obtain ⟨hntR, Ψ₂, hΨ₂, himp₂, hfin⟩ :=
-          chain_sound hc as _ Ψ₁ hΨ₁ (hdb.mono himp₁) (reduceIf_noTaut hnt₀) hred hchain
-        obtain ⟨Ψ₃, hΨ₃, himp₃, hlast⟩ := reduceSet_sound hc hntR hΨ₂ hfin
-        refine ⟨noTautL_of_noTautB hntC, Ψ₃, hΨ₃,
-          fun τ hτ => himp₁ τ (himp₂ τ (himp₃ τ hτ)), ?_⟩
-        intro τ hτ
-        obtain ⟨l, hl, hlτ⟩ := hlast τ hτ
+        have hR₀ : ∀ σ, f σ = true → SatBy (c.q.extend σ) (Std.HashSet.ofList A) :=
+          fun σ hσ => satBy_ofList.mpr (hAsat σ hσ)
+        obtain ⟨f₁, hf₁, himp₁, hred⟩ := reduceIf_sound hc eager hnt₀ hf hR₀
+        obtain ⟨hntR, f₂, hf₂, himp₂, hfin⟩ :=
+          chain_sound hc as _ f₁ hf₁ (hdb.mono himp₁) (reduceIf_noTaut hnt₀) hred hchain
+        obtain ⟨f₃, hf₃, himp₃, hlast⟩ := reduceSet_sound hc hntR hf₂ hfin
+        refine ⟨noTautL_of_noTautB hntC, f₃, hf₃,
+          fun σ hσ => himp₁ σ (himp₂ σ (himp₃ σ hσ)), ?_⟩
+        intro σ hσ
+        obtain ⟨l, hl, hlσ⟩ := hlast σ hσ
         have := List.all_eq_true.mp hsub l (Std.HashSet.mem_toList.mpr hl)
         simp only [Std.HashSet.contains_ofList, List.contains_eq_mem, decide_eq_true_eq] at this
-        exact clause_eval_iff.mpr ⟨l, this, hlτ⟩
+        exact clause_eval_iff.mpr ⟨l, this, hlσ⟩
 
-theorem derive_sound {c : Ctx} (hc : c.Valid) {db : Db} {σ : Assignment} {Ψ : CNF Var}
-    {C : List Lit} {ants : List Nat} (hΨ : evalPrefix c.list σ Ψ) (hdb : DbOk Ψ db)
-    (h : derive c db C ants = true) :
-    NoTautL C ∧ ∃ Ψ', evalPrefix c.list σ Ψ' ∧
-      (∀ τ, CNF.eval τ Ψ' = true → CNF.eval τ Ψ = true) ∧
-      ∀ τ, CNF.eval τ Ψ' = true → CNF.Clause.eval τ C = true := by
+theorem derive_sound {c : Ctx} (hc : c.Valid) {db : Db} {σ₀ : Assignment}
+    {f : Assignment → Bool} {C : List Lit} {ants : List Nat} (hf : evalPrefixF c.q.pre σ₀ f)
+    (hdb : DbOk c.q f db) (h : derive c db C ants = true) :
+    NoTautL C ∧ ∃ f' : Assignment → Bool, evalPrefixF c.q.pre σ₀ f' ∧
+      (∀ σ, f' σ = true → f σ = true) ∧
+      ∀ σ, f' σ = true → CNF.Clause.eval (c.q.extend σ) C = true := by
   simp only [derive, Bool.or_eq_true] at h
   rcases h with h | h
-  · exact deriveWith_sound hc hΨ hdb h
-  · exact deriveWith_sound hc hΨ hdb h
+  · exact deriveWith_sound hc hf hdb h
+  · exact deriveWith_sound hc hf hdb h
 
 /-! ## Original clauses -/
 
@@ -286,7 +289,7 @@ theorem gateOk_sound {g : Gate} {ins : LitSet} {gate : Nat} {C : List Lit}
       · exact mem_of_contains_ofList hg
       · exact mem_of_contains_ofList (List.all_eq_true.mp hall x hx)
 
-theorem origOk_sound {q : Qcir} {gate : Nat} {C : List Lit}
+theorem origOk_tseitin {q : Qcir} {gate : Nat} {C : List Lit}
     (h : origOk q (mkInsets q) gate C = true) :
     NoTautL C ∧ ∀ τ, CNF.eval τ q.tseitin = true → CNF.Clause.eval τ C = true := by
   simp only [origOk, Bool.and_eq_true] at h
@@ -322,51 +325,57 @@ theorem origOk_sound {q : Qcir} {gate : Nat} {C : List Lit}
         rw [hnum] at hmem
         exact hmem hD
 
+/-- An original clause holds whenever the matrix is true, with the gates at their values. -/
+theorem origOk_sound {q : Qcir} (hwf : q.wf = true) {gate : Nat} {C : List Lit}
+    (h : origOk q (mkInsets q) gate C = true) :
+    NoTautL C ∧ ∀ σ, q.matrix σ = true → CNF.Clause.eval (q.extend σ) C = true := by
+  obtain ⟨hnt, hC⟩ := origOk_tseitin h
+  exact ⟨hnt, fun σ hσ => hC _ (tseitin_eval (extend_consistent hwf σ) hσ)⟩
+
 /-! ## The invariant -/
 
-/-- If the encoding of `q` is true under the prefix `c`, then so is a CNF that implies the
-encoding and all clauses in the database. -/
-def Inv (q : Qcir) (c : Ctx) (db : Db) : Prop :=
-  evalPrefix c.list (fun _ => false) q.tseitin →
-    ∃ Ψ, evalPrefix c.list (fun _ => false) Ψ ∧
-      (∀ τ, CNF.eval τ Ψ = true → CNF.eval τ q.tseitin = true) ∧ DbOk Ψ db
+/-- If `q` is true, then so is the formula with a matrix `f` that implies the matrix of `q` and
+all clauses in the database. -/
+def Inv (c : Ctx) (db : Db) : Prop :=
+  c.q.True →
+    ∃ f : Assignment → Bool, evalPrefixF c.q.pre (fun _ => false) f ∧
+      (∀ σ, f σ = true → c.q.matrix σ = true) ∧ DbOk c.q f db
 
-theorem Inv.empty (q : Qcir) (c : Ctx) : Inv q c ∅ :=
-  fun h => ⟨q.tseitin, h, fun _ h => h, fun id C hC => by simp at hC⟩
+theorem Inv.empty (c : Ctx) : Inv c ∅ :=
+  fun h => ⟨c.q.matrix, h, fun _ h => h, fun id C hC => by simp at hC⟩
 
-theorem Inv.addOrig {q : Qcir} {c : Ctx} {db : Db} (hinv : Inv q c db) {gate : Nat}
-    (id : Nat) {C : List Lit} (h : origOk q (mkInsets q) gate C = true) :
-    Inv q c (db.insert id C) := by
+theorem Inv.addOrig {c : Ctx} (hc : c.Valid) {db : Db} (hinv : Inv c db) {gate : Nat}
+    (id : Nat) {C : List Lit} (h : origOk c.q (mkInsets c.q) gate C = true) :
+    Inv c (db.insert id C) := by
   intro hT
-  obtain ⟨Ψ, hΨ, himp, hdb⟩ := hinv hT
-  obtain ⟨hnt, hC⟩ := origOk_sound h
-  exact ⟨Ψ, hΨ, himp, hdb.insert hnt fun τ hτ => hC τ (himp τ hτ)⟩
+  obtain ⟨f, hf, himp, hdb⟩ := hinv hT
+  obtain ⟨hnt, hC⟩ := origOk_sound hc.1 h
+  exact ⟨f, hf, himp, hdb.insert hnt fun σ hσ => hC σ (himp σ hσ)⟩
 
-theorem Inv.addDerived {q : Qcir} {c : Ctx} (hc : c.Valid) {db : Db} (hinv : Inv q c db)
+theorem Inv.addDerived {c : Ctx} (hc : c.Valid) {db : Db} (hinv : Inv c db)
     (id : Nat) {C : List Lit} {ants : List Nat} (h : derive c db C ants = true) :
-    Inv q c (db.insert id C) := by
+    Inv c (db.insert id C) := by
   intro hT
-  obtain ⟨Ψ, hΨ, himp, hdb⟩ := hinv hT
-  obtain ⟨hnt, Ψ', hΨ', himp', hC⟩ := derive_sound hc hΨ hdb h
-  exact ⟨Ψ', hΨ', fun τ hτ => himp τ (himp' τ hτ), (hdb.mono himp').insert hnt hC⟩
+  obtain ⟨f, hf, himp, hdb⟩ := hinv hT
+  obtain ⟨hnt, f', hf', himp', hC⟩ := derive_sound hc hf hdb h
+  exact ⟨f', hf', fun σ hσ => himp σ (himp' σ hσ), (hdb.mono himp').insert hnt hC⟩
 
-theorem Inv.delete {q : Qcir} {c : Ctx} {db : Db} (hinv : Inv q c db) (ids : List Nat) :
-    Inv q c (ids.foldl (fun db id => db.erase id) db) := by
+theorem Inv.delete {c : Ctx} {db : Db} (hinv : Inv c db) (ids : List Nat) :
+    Inv c (ids.foldl (fun db id => db.erase id) db) := by
   intro hT
-  obtain ⟨Ψ, hΨ, himp, hdb⟩ := hinv hT
-  exact ⟨Ψ, hΨ, himp, DbOk.eraseMany ids hdb⟩
+  obtain ⟨f, hf, himp, hdb⟩ := hinv hT
+  exact ⟨f, hf, himp, DbOk.eraseMany ids hdb⟩
 
-/-- If the empty clause can be derived, the encoding of `q` is false under the prefix `c`. -/
-theorem refuted_sound {q : Qcir} {c : Ctx} (hc : c.Valid) {db : Db} (hinv : Inv q c db)
-    {ants : List Nat} (h : derive c db ([] : List Lit) ants = true) :
-    ¬ evalPrefix c.list (fun _ => false) q.tseitin := by
+/-- If the empty clause can be derived, `q` is false. -/
+theorem refuted_sound {c : Ctx} (hc : c.Valid) {db : Db} (hinv : Inv c db)
+    {ants : List Nat} (h : derive c db ([] : List Lit) ants = true) : ¬ c.q.True := by
   intro hT
-  obtain ⟨Ψ, hΨ, _, hdb⟩ := hinv hT
-  obtain ⟨_, Ψ', hΨ', _, hC⟩ := derive_sound hc hΨ hdb h
-  refine not_evalPrefix_of_unsat _ _ Ψ' (fun τ => ?_) hΨ'
-  cases hτ : CNF.eval τ Ψ'
+  obtain ⟨f, hf, _, hdb⟩ := hinv hT
+  obtain ⟨_, f', hf', _, hC⟩ := derive_sound hc hf hdb h
+  refine not_evalPrefixF_of_false (fun σ => ?_) _ _ hf'
+  cases hσ : f' σ
   · rfl
-  · have := hC τ hτ
+  · have := hC σ hσ
     simp at this
 
 end Qlrup

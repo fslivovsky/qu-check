@@ -102,8 +102,8 @@ constraints that are alive at the same time.
   loop in `Main.lean`, which applies the verified function `runBlock` to
   successive blocks of steps. This loop is not covered by a theorem.
 
-The solver, the trimmer, and the construction of the extended prefix
-(`mkCtx`) are not trusted.
+The solver, the trimmer, and the computation of what each gate depends on
+(`mkCones`) are not trusted.
 
 ## How it works
 
@@ -111,12 +111,13 @@ The solver, the trimmer, and the construction of the extended prefix
 |---|---|
 | `QbfLean/CNF.lean` | CNF formulas with clauses as lists of literals (a copy of `Std.Sat.CNF` from Lean core before v4.36). |
 | `QbfLean/Syntax.lean`, `QbfLean/Semantics.lean` | **Trusted** (the parts used by `Qcir.lean`). Quantifier prefixes, assignments, and the semantics of a prefix (`evalPrefix`). |
-| `QbfLean/QRes.lean` | Q-resolution and the soundness of universal reduction (`Qbf.evalPrefix_reduce`). |
+| `QbfLean/QRes.lean` | Q-resolution on CNF formulas; the checker uses its lemmas about clauses. |
 | `Qcir.lean` | **Trusted.** Formulas, parser, semantics. |
-| `Tseitin.lean` | The Tseitin encoding `q.tseitin`. An *extended prefix* quantifies the variables of gates existentially, after the variables and gates they depend on. `tseitin_evalPrefix`: if `q` is true, so is its encoding under any extended prefix. |
-| `Derive.lean` | Resolution and universal reduction on sets of literals. Soundness of reduction is `Qbf.evalPrefix_reduce` from `QbfLean/QRes.lean`. |
-| `Check.lean` | Checks for original clauses (a clause of the encoding, possibly with additional literals) and derived clauses (a chain of resolution steps on arbitrary pivots followed by reduction; if that fails, the chain is tried again with reduction after every step). Invariant: if the encoding is true under the extended prefix, then so is a CNF that implies it and all clauses derived so far. |
-| `Ext.lean` | Computes the extended prefix that places the variable of a gate right after the innermost quantifier block the gate depends on. The construction is not verified; instead `ctxOk` tests the result, and `ctxOk_sound` proves the test correct. |
+| `Tseitin.lean` | The clauses that define the gates (`q.tseitin`), which hold under every assignment that gives each gate its value. |
+| `Cone.lean` | For every gate, a bit mask of the variables its value depends on. The masks are computed by `mkCones` without proof; `conesOk` tests them, and `extend_congr_mask` proves that under a successful test the value of a gate only depends on the variables in its mask. |
+| `Reduce.lean` | Universal reduction. A clause is read with every gate at its value, so it is a function of the assignment of the variables. `evalPrefixF_reduce`: if the formula with matrix `f` is true, `f` implies `ψ ∨ ℓ` for a literal `ℓ` of a universal variable `u`, and `ψ` depends neither on `u` nor on an existential variable quantified after `u`, then the formula with matrix `f ∧ ψ` is true. `reduceList` removes the universal literals of a clause that no existential variable or gate of the clause depends on. |
+| `Derive.lean` | Resolution and universal reduction on sets of literals. |
+| `Check.lean` | Checks for original clauses (a clause of the encoding, possibly with additional literals) and derived clauses (a chain of resolution steps on arbitrary pivots followed by reduction; if that fails, the chain is tried again with reduction after every step). Invariant: if `q` is true, then so is the formula with a matrix `f` that implies the matrix of `q` and all clauses derived so far, read with the gates at their values. |
 | `Run.lean` | The checker for a sequence of blocks of steps, and the main theorems. Terms are checked as clauses of the *dual* formula (quantifiers swapped, output negated): a term of `q` is the negation of a clause of `q.dual`, and `q` is true iff `q.dual` is false (`Qcir.dual_true`). |
 | `Reader.lean` | Reads steps from text and binary proof files. Not verified. |
 | `Command.lean` | `qlrup_true` and `qlrup_false`. |
@@ -124,6 +125,13 @@ The solver, the trimmer, and the construction of the extended prefix
 Resolution is allowed on universal pivots (and term resolution on existential
 ones), so the proofs of the QU-resolution mode of miniQU can be checked as well
 as those of the Q-resolution mode.
+
+Reduction follows what a variable depends on, as the proof format defines it: a
+gate variable depends on the variables in the cone of its gate and on what the
+variables of its own quantifier in the cone depend on. Proofs written with
+`--conedeps` reduce accordingly. A solver that places each gate variable in the
+prefix after the cone of the gate and reduces by position removes fewer
+literals, so its proofs are checked by the same rule.
 
 ## Restrictions
 

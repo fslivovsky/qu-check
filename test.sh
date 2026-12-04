@@ -13,6 +13,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 MINIQU_REPO=${MINIQU_REPO:?set MINIQU_REPO to a checkout of miniQU}
 TESTS=$MINIQU_REPO/tests
 MINIQU=${MINIQU:-$MINIQU_REPO/build/release/bin/miniQU}
+# CONE_CONFIGS=1: also test proofs written with -conedeps (needs a solver that has the option).
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 cd "$HERE" && lake build qlrup-check > "$TMP/build.log" 2>&1 || { cat "$TMP/build.log"; exit 1; }
@@ -29,7 +30,8 @@ lean_check() { "$LEAN" ${CHUNK:+--chunk $CHUNK} "$@" 2>/dev/null | verdict; }
 
 test_instance() {  # name file
     local name=$1 f=$2 k=0
-    for cfg in "-dl" "" "-dl -mode=1" "-mode=1"; do
+    # The last four reduce with the dependencies of gates by cones (rewrite of miniQU).
+    for cfg in "-dl" "" "-dl -mode=1" "-mode=1" ${CONE_CONFIGS:+"-dl -conedeps" "-conedeps -ccminmode=3" "-dl -conedeps -ccminmode=3 -elim -vivify -elimint=1 -vivifyint=1 -rootsimpdelay=0" "-conedeps -no-earlytseitin"}; do
         k=$((k + 1))
         local bin=""; local p=$TMP/p.qlrup
         if [ $(( (k + seed) % 2 )) = 1 ]; then bin=-proof-binary; fi

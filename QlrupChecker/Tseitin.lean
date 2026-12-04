@@ -1,16 +1,13 @@
 /-
-# QlrupChecker.Tseitin — the Tseitin encoding and the prefix position of gate variables (proved)
+# QlrupChecker.Tseitin — the clauses of gates (proved)
 
 For a formula `q`, `q.tseitin` is the CNF consisting of the output literal and the clauses that
-define each gate, over the variables of `q` and one variable per gate.
+define each gate, over the variables of `q` and one variable per gate. Original clauses of a
+proof are checked against these clauses (`QlrupChecker.Check`).
 
-An *extended prefix* `P` (`ExtValid q P`) quantifies the gate variables existentially, somewhere
-after the variables and gates they depend on, and otherwise coincides with the prefix of `q`.
-The main result, `tseitin_evalPrefix`, says that if `q` is true then so is the CNF `q.tseitin`
-under any extended prefix: the existential player sets each gate variable to the value of the
-gate, which is determined by the variables assigned so far.
-
-`extOk` is an executable test for `ExtValid`.
+An assignment that gives every gate its value satisfies the clauses of the gates
+(`tseitinFrom_eval`), and with a true output the whole encoding (`tseitin_eval`). The value of
+the matrix only depends on the variables (`matrix_congr`).
 -/
 import QlrupChecker.Qcir
 
@@ -219,114 +216,6 @@ theorem evalPrefixF_congr {f : Assignment → Bool} {n : Nat}
       | all =>
           intro b
           exact evalPrefixF_congr hf p _ _ (hset b) (he b)
-
-/-! ## Extended prefixes -/
-
-/-- `P` extends the prefix of `q` by existential gate variables that come after their inputs. -/
-structure ExtValid (q : Qcir) (P : Prefix) : Prop where
-  nodup : (Prefix.vars P).Nodup
-  /-- Without the gate variables, `P` is the prefix of `q`. -/
-  restrict : P.filter (fun qx => decide (qx.2 ≤ q.numVars)) = q.pre
-  /-- Every other entry is the variable of a gate, existentially quantified, and the inputs of
-  the gate come earlier. -/
-  gate : ∀ P₁ qt v P₂, P = P₁ ++ (qt, v) :: P₂ → q.numVars < v →
-    qt = Quant.ex ∧ ∃ g, q.gates.toList[v - (q.numVars + 1)]? = some g ∧
-      ∀ l ∈ g.inputs, l.1 ∈ Prefix.vars P₁
-  /-- Every gate has a variable. -/
-  all : ∀ k, k < q.gates.size → q.numVars + 1 + k ∈ Prefix.vars P
-
-/-- The invariant of the induction below: the gates whose variables are in `P₁` have their
-values under `σ`, and their inputs are in `P₁` as well. -/
-def Settled (q : Qcir) (P₁ : Prefix) (σ : Assignment) : Prop :=
-  ∀ k g, q.gates.toList[k]? = some g → q.numVars + 1 + k ∈ Prefix.vars P₁ →
-    σ (q.numVars + 1 + k) = g.eval σ ∧ ∀ l ∈ g.inputs, l.1 ∈ Prefix.vars P₁
-
-theorem tseitin_evalPrefix_aux {q : Qcir} (hwf : q.wf = true) {P : Prefix}
-    (hv : ExtValid q P) :
-    ∀ (S P₁ : Prefix) (σ : Assignment), P = P₁ ++ S → Settled q P₁ σ →
-      evalPrefixF (S.filter fun qx => decide (qx.2 ≤ q.numVars)) σ q.matrix →
-      evalPrefix S σ q.tseitin
-  | [], P₁, σ, hP, hs, he => by
-      simp only [List.append_nil] at hP
-      subst hP
-      simp only [List.filter_nil, evalPrefixF] at he
-      have hc : Consistent (q.numVars + 1) q.gates.toList σ := by
-        intro i g hg
-        have hi : i < q.gates.size := by
-          have := (List.getElem?_eq_some_iff.mp hg).1
-          simpa using this
-        exact (hs i g hg (hv.all i hi)).1
-      simp only [evalPrefix_nil]
-      refine tseitin_eval hc ?_
-      have : q.extend σ = σ := extendFrom_fix hc
-      simpa [matrix, this] using he
-  | (qt, v) :: S, P₁, σ, hP, hs, he => by
-      have hP' : P = (P₁ ++ [(qt, v)]) ++ S := by simp [hP]
-      have hnd := hv.nodup
-      rw [hP] at hnd
-      simp only [Prefix.vars_append, Prefix.vars_cons] at hnd
-      have hvP₁ : v ∉ Prefix.vars P₁ := fun hmem =>
-        (List.nodup_append.mp hnd).2.2 v hmem v (List.mem_cons_self) rfl
-      -- Assigning `v` does not disturb the gates settled so far.
-      have keep : ∀ b : Bool, ∀ k g, q.gates.toList[k]? = some g →
-          q.numVars + 1 + k ∈ Prefix.vars P₁ →
-          σ[v ↦ b] (q.numVars + 1 + k) = g.eval σ[v ↦ b] ∧
-            ∀ l ∈ g.inputs, l.1 ∈ Prefix.vars (P₁ ++ [(qt, v)]) := by
-        intro b k g hg hk
-        obtain ⟨hval, hin⟩ := hs k g hg hk
-        have hne : q.numVars + 1 + k ≠ v := fun h => hvP₁ (h ▸ hk)
-        refine ⟨?_, fun l hl => by simp [hin l hl]⟩
-        rw [Assignment.set_other _ _ hne, hval]
-        refine gate_eval_congr g fun l hl => ?_
-        have : l.1 ≠ v := fun h => hvP₁ (h ▸ hin l hl)
-        rw [Assignment.set_other _ _ this]
-      by_cases hvn : v ≤ q.numVars
-      · -- A variable of `q`: follow the play of the original formula.
-        have hsettled : ∀ b : Bool, Settled q (P₁ ++ [(qt, v)]) σ[v ↦ b] := by
-          intro b k g hg hk
-          simp only [Prefix.vars_append, Prefix.vars_cons, Prefix.vars_nil, List.mem_append,
-            List.mem_singleton] at hk
-          rcases hk with hk | hk
-          · exact keep b k g hg hk
-          · vomega
-        simp only [List.filter_cons, hvn, decide_true, ite_true] at he
-        cases qt with
-        | ex =>
-            obtain ⟨b, hb⟩ := he
-            exact ⟨b, tseitin_evalPrefix_aux hwf hv S _ _ hP' (hsettled b) hb⟩
-        | all =>
-            intro b
-            exact tseitin_evalPrefix_aux hwf hv S _ _ hP' (hsettled b) (he b)
-      · -- A gate variable: assign the value of the gate.
-        obtain ⟨hqt, g, hg, hin⟩ := hv.gate P₁ qt v S hP (by vomega)
-        subst hqt
-        simp only [List.filter_cons, hvn, decide_false] at he
-        have hin' : ∀ l ∈ g.inputs, l.1 ≠ v := fun l hl h => hvP₁ (h ▸ hin l hl)
-        have hsame : g.eval σ[v ↦ g.eval σ] = g.eval σ :=
-          gate_eval_congr g fun l hl => Assignment.set_other _ _ (hin' l hl)
-        have hsettled : Settled q (P₁ ++ [(Quant.ex, v)]) σ[v ↦ g.eval σ] := by
-          intro k g' hg' hk
-          simp only [Prefix.vars_append, Prefix.vars_cons, Prefix.vars_nil, List.mem_append,
-            List.mem_singleton] at hk
-          rcases hk with hk | hk
-          · exact keep _ k g' hg' hk
-          · have hkv : k = v - (q.numVars + 1) := by vomega
-            subst hkv
-            obtain rfl : g = g' := by rw [hg] at hg'; exact Option.some.inj hg'
-            refine ⟨?_, fun l hl => by simp [hin l hl]⟩
-            rw [hk, Assignment.set_same, hsame]
-        refine ⟨g.eval σ, tseitin_evalPrefix_aux hwf hv S _ _ hP' hsettled ?_⟩
-        refine evalPrefixF_congr (n := q.numVars) (fun σ₁ σ₂ h => matrix_congr hwf h) _ σ (σ[v ↦ g.eval σ]) ?_ he
-        intro w hw
-        have : w ≠ v := by vomega
-        rw [Assignment.set_other _ _ this]
-
-/-- If `q` is true, then so is its Tseitin encoding under any extended prefix. -/
-theorem tseitin_evalPrefix {q : Qcir} (hwf : q.wf = true) {P : Prefix} (hv : ExtValid q P)
-    (h : q.True) : evalPrefix P (fun _ => false) q.tseitin := by
-  refine tseitin_evalPrefix_aux hwf hv P ([] : Prefix) _ (by simp) ?_ ?_
-  · intro k g _ hk; simp at hk
-  · rw [hv.restrict]; exact h
 
 end Qcir
 

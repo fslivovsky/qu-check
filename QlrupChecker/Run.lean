@@ -16,7 +16,7 @@ Terms are handled by duality. A term of `q` is the negation of a clause of the d
 (`dual_true`). So the checker negates the literals of terms and checks them as clauses of
 `q.dual`, in a database of their own.
 -/
-import QlrupChecker.Ext
+import QlrupChecker.Check
 
 namespace Qlrup
 
@@ -80,18 +80,25 @@ inductive Step where
   | delete (ids : List Nat)
   deriving Inhabited
 
-/-- A formula with extended prefixes for the formula and its dual. -/
+/-- A formula with the masks of its gates, for the formula and for its dual. -/
 structure Env where
   q : Qcir
-  cC : Ctx
-  cT : Ctx
+  conesC : Cones
+  conesT : Cones
   /-- The sets of inputs of wide gates (the formula and its dual have the same gates). -/
   insets : Array LitSet
 
-def Env.ok (e : Env) : Bool := e.q.wf && ctxOk e.q e.cC && ctxOk e.q.dual e.cT
+/-- The formula, for clauses. -/
+def Env.cC (e : Env) : Ctx := { q := e.q, cones := e.conesC }
+
+/-- The dual formula, for (the negations of) terms. -/
+def Env.cT (e : Env) : Ctx := { q := e.q.dual, cones := e.conesT }
+
+def Env.ok (e : Env) : Bool :=
+  e.q.wf && conesOk e.q e.conesC && conesOk e.q.dual e.conesT
 
 def mkEnv (q : Qcir) : Env :=
-  { q, cC := mkCtx q, cT := mkCtx q.dual, insets := mkInsets q }
+  { q, conesC := mkCones q, conesT := mkCones q.dual, insets := mkInsets q }
 
 theorem mkInsets_dual (q : Qcir) : mkInsets q.dual = mkInsets q := rfl
 
@@ -160,16 +167,10 @@ def check (q : Qcir) (feed : Nat → Option (Array Step)) (fuel : Nat) : Option 
 /-! ## Soundness -/
 
 def State.Inv (e : Env) (st : State) : Prop :=
-  Qlrup.Inv e.q e.cC st.clauses ∧ Qlrup.Inv e.q.dual e.cT st.terms
+  Qlrup.Inv e.cC st.clauses ∧ Qlrup.Inv e.cT st.terms
 
 /-- What a result means. -/
 def Meaning (q : Qcir) (r : Bool) : Prop := if r then q.True else ¬ q.True
-
-theorem false_of_refuted {q : Qcir} {c : Ctx} (hwf : q.wf = true) (hok : ctxOk q c = true)
-    {db : Db} (hinv : Inv q c db) {ants : List Nat}
-    (h : derive c db ([] : List Lit) ants = true) : ¬ q.True := by
-  obtain ⟨hvalid, hext⟩ := ctxOk_sound hok
-  exact fun ht => refuted_sound hvalid hinv h (tseitin_evalPrefix hwf hext ht)
 
 theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q) {st : State}
     (hinv : st.Inv e) (s : Step) :
@@ -177,6 +178,8 @@ theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
       (∀ r, step e st s = .done r → Meaning e.q r) := by
   simp only [Env.ok, Bool.and_eq_true] at he
   obtain ⟨⟨hwf, hokC⟩, hokT⟩ := he
+  have hvC : e.cC.Valid := ⟨hwf, hokC⟩
+  have hvT : e.cT.Valid := ⟨by show e.q.dual.wf = true; rw [dual_wf]; exact hwf, hokT⟩
   obtain ⟨hC, hT⟩ := hinv
   cases s with
   | orig id term gate lits =>
@@ -187,11 +190,11 @@ theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
         · split at h
           · split at h
             · rename_i hok; cases h
-              exact ⟨hC, hT.addOrig id (by rw [mkInsets_dual, ← hins]; exact hok)⟩
+              exact ⟨hC, hT.addOrig hvT id (by show origOk e.q.dual (mkInsets e.q.dual) _ _ = true; rw [mkInsets_dual, ← hins]; exact hok)⟩
             · cases h
           · split at h
             · rename_i hok; cases h
-              exact ⟨hC.addOrig id (by rw [← hins]; exact hok), hT⟩
+              exact ⟨hC.addOrig hvC id (by show origOk e.q (mkInsets e.q) _ _ = true; rw [← hins]; exact hok), hT⟩
             · cases h
       · simp only [step] at h
         split at h
@@ -209,13 +212,13 @@ theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
             · rename_i hok
               split at h
               · cases h
-              · cases h; exact ⟨hC, hT.addDerived (ctxOk_sound hokT).1 id hok⟩
+              · cases h; exact ⟨hC, hT.addDerived hvT id hok⟩
             · cases h
           · split at h
             · rename_i hok
               split at h
               · cases h
-              · cases h; exact ⟨hC.addDerived (ctxOk_sound hokC).1 id hok, hT⟩
+              · cases h; exact ⟨hC.addDerived hvC id hok, hT⟩
             · cases h
       · simp only [step] at h
         split at h
@@ -228,7 +231,7 @@ theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
                 cases h
                 have hl : lits = [] := List.isEmpty_iff.mp hemp
                 subst hl
-                have hf := false_of_refuted (by rw [dual_wf]; exact hwf) hokT hT hok
+                have hf : ¬ e.q.dual.True := refuted_sound hvT hT hok
                 simp only [Meaning, ite_true]
                 exact Classical.not_not.mp fun hn => hf ((dual_true e.q).mpr hn)
               · cases h
@@ -240,7 +243,8 @@ theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
                 cases h
                 have hl : lits = [] := List.isEmpty_iff.mp hemp
                 subst hl
-                simpa [Meaning] using false_of_refuted hwf hokC hC hok
+                have hf : ¬ e.q.True := refuted_sound hvC hC hok
+                simpa [Meaning] using hf
               · cases h
             · cases h
   | delete ids =>
@@ -301,7 +305,7 @@ theorem check_sound {q : Qcir} {feed : Nat → Option (Array Step)} {fuel : Nat}
   simp only [check] at h
   split at h
   · rename_i he
-    exact run_sound he rfl feed fuel {} 0 ⟨Inv.empty _ _, Inv.empty _ _⟩ h
+    exact run_sound he rfl feed fuel {} 0 ⟨Inv.empty _, Inv.empty _⟩ h
   · cases h
 
 /-- A proof that derives the empty clause shows that the formula is false. -/
