@@ -164,9 +164,8 @@ Terms are the same in the dual formula. The literals of an `x` step are not
 read: what a copy stands for follows from the current assignment.
 
 Not supported: the two clauses of an extension step (`o` with a copy as the
-gate, other than the clauses of the definition of a copy of a gate). Proofs
-written with `--expandproof=0` or an `--expandmode` other than 0 use them and
-are rejected.
+gate, other than the clauses of the definition of a copy of a gate). Only
+some earlier versions of miniQU wrote them.
 
 ## Restrictions
 
