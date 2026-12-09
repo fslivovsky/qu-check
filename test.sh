@@ -22,7 +22,8 @@ LEAN=$(cd "$HERE" && lake env which qlrup-check 2>/dev/null)
 CHUNK=${CHUNK:-}           # optional: run Lean checker with a tiny chunk size
 TIMEOUT=${TIMEOUT:-60}
 
-fails=0; total=0; neg=0; skipped=0
+fails=0; total=0; neg=0; skipped=0; trimmed=0
+TRIM=${TRIM:-$HERE/.lake/build/bin/qlrup-trim}
 
 verdict() { sed -e 's/^s //' -e 's/: .*//' | head -1; }
 
@@ -48,6 +49,18 @@ test_instance() {  # name file
             echo "FAIL $name [$cfg $bin]: solver=$want lean='$lean' python='$py'  (kept in $TMP/fail-$name-$k)"
             mkdir -p "$TMP/fail-$name-$k"; cp "$f" $p "$TMP/fail-$name-$k/"
             trap - EXIT; fails=$((fails + 1))
+        fi
+        # the trimmed proof (tools/qlrup-trim.cc, built with 'make') must be accepted as well
+        if [ -x "$TRIM" ] && [ "$lean" = "$want" ]; then
+            if "$TRIM" --quiet --formula "$f" $p $TMP/t.qlrup 2> $TMP/trim.log; then
+                trimmed=$((trimmed + 1))
+                lean=$(lean_check "$f" $TMP/t.qlrup)
+            else lean="trimmer failed: $(head -1 $TMP/trim.log)"; fi
+            if [ "$lean" != "$want" ]; then
+                echo "FAIL $name [$cfg $bin]: trimmed proof: lean='$lean'  (kept in $TMP/fail-$name-$k)"
+                mkdir -p "$TMP/fail-$name-$k"; cp "$f" $p "$TMP/fail-$name-$k/"
+                trap - EXIT; fails=$((fails + 1))
+            fi
         fi
         # negative test on text proofs
         if [ -z "$bin" ] && [ $(( (seed + k) % 2 )) = 0 ]; then
@@ -93,5 +106,5 @@ for seed in $(seq $FIRST $LAST); do
     python3 "$TESTS/qcir_gen.py" game $seed 5 > $TMP/e.qcir;         test_instance game$seed $TMP/e.qcir
     python3 "$TESTS/qcir_gen.py" synth $seed 8 > $TMP/g.qcir;        test_instance synth$seed $TMP/g.qcir
 done
-echo "proofs checked: $total, corrupted proofs compared: $neg, skipped (solver timeout/other exit): $skipped, failures: $fails"
+echo "proofs checked: $total, trimmed and checked again: $trimmed, corrupted proofs compared: $neg, skipped (solver timeout/other exit): $skipped, failures: $fails"
 [ $fails = 0 ]

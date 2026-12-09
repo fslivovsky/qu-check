@@ -72,13 +72,13 @@ discussion of what is trusted.
 ### Large proofs
 
 Most of the steps in a proof are usually not needed to derive the empty
-constraint. `qlrup-trim` (`tools/qlrup-trim.cc` in the miniQU repository)
-removes them, and adds
-deletion steps so that the checker only keeps the constraints that are still
-going to be used:
+constraint. `qlrup-trim` (`tools/qlrup-trim.cc`, plain C++, built by `make`
+into `.lake/build/bin/`) removes them, and adds deletion steps so that the
+checker only keeps the constraints that are still going to be used:
 
 ```bash
-qlrup-trim --binary --formula formula.qcir proof.qlrup trimmed.qlrup
+make
+.lake/build/bin/qlrup-trim --binary --formula formula.qcir proof.qlrup trimmed.qlrup
 ./qlrup-theorem.sh formula.qcir trimmed.qlrup
 ```
 
@@ -127,6 +127,7 @@ The solver, the trimmer, and the computation of what each gate depends on
 | `Inst.lean` | The instance of a clause under an assignment: the literals the assignment makes false and the images of the literals of the clause. It follows from the clause, and is then reduced as any clause. |
 | `Run.lean` | The checker for a sequence of blocks of steps, and the main theorems. The steps of lazy expansion add gates, so the state holds the formula as it is now. The invariant (`InvW`): if the given formula is true, there are a ghost of that formula and a matrix `f` such that the formula with matrix `f` is true and `f` implies the matrix of the ghost, the clauses, and what the copies of variables stand for. Terms are checked as clauses of the *dual* formula (quantifiers swapped, output negated): a term of `q` is the negation of a clause of `q.dual`, and `q` is true iff `q.dual` is false (`Qcir.dual_true`). |
 | `Reader.lean` | Reads steps from text and binary proof files. Not verified. |
+| `tools/qlrup-trim.cc` | The proof trimmer: C++, not verified, not part of the Lean build (`make`). Its output is checked like any proof. |
 | `Command.lean` | `qlrup_true` and `qlrup_false`. |
 
 Resolution is allowed on universal pivots (and term resolution on existential
@@ -187,4 +188,5 @@ generates random instances with the scripts in the `tests` directory of a
 miniQU checkout, runs miniQU (`$MINIQU`, by default
 `$MINIQU_REPO/build/release/bin/miniQU`) with proof logging in several
 configurations, and compares the result of the checker with the reference
-checker `tests/qlrup_check.py` of miniQU, also on corrupted proofs.
+checker `tests/qlrup_check.py` of miniQU, also on corrupted proofs. If the trimmer
+has been built, every accepted proof is also trimmed and checked again.
