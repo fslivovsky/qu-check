@@ -7,7 +7,8 @@ gate is computed from the images of its inputs (`imgGate`): constants are folded
 left is looked up among the gates of the formula, where the copies made by expansion are
 (`QlrupChecker.AddGate`). An image may be unknown; that is never wrong.
 -/
-import QlrupChecker.AddGate
+import QlrupChecker.Ghost
+import QlrupChecker.Copy
 
 namespace Qlrup
 
@@ -72,36 +73,77 @@ abbrev Alpha := Std.HashMap Nat Bool
 def Holds (α : Alpha) (σ : Assignment) : Prop := ∀ v b, α[v]? = some b → σ v = b
 
 /-- `im` is unknown, or it is over the variables and gates of `q` and has the value of `x` in
-every play in which `α` holds. -/
-def Img.Ok (q : Qcir) (α : Alpha) (x : Nat) (im : Img) : Prop :=
+every play in which `α` holds and that satisfies `R` (what is known of the copies of
+variables). -/
+def Img.Ok (q : Qcir) (α : Alpha) (R : Assignment → Prop) (x : Nat) (im : Img) : Prop :=
   im = .unknown ∨
-    (im.bounded q.maxVar = true ∧ ∀ σ, Holds α σ → q.extend σ x = im.val (q.extend σ))
+    (im.bounded q.maxVar = true ∧
+      ∀ σ, R σ → Holds α σ → q.extend σ x = im.val (q.extend σ))
 
-/-- The images of the first gates. -/
-def ImgsOk (q : Qcir) (α : Alpha) (imgs : Array Img) : Prop :=
+theorem Img.ok_self {q : Qcir} {α : Alpha} {R : Assignment → Prop} {x : Nat}
+    (hx : x ≤ q.maxVar) : Img.Ok q α R x (.lit (x, true)) :=
+  Or.inr ⟨by simpa [Img.bounded] using hx, fun σ _ _ => by simp [Img.val, litVal]⟩
+
+theorem Img.Ok.mono {q : Qcir} {α : Alpha} {R R' : Assignment → Prop} {x : Nat} {im : Img}
+    (h : Img.Ok q α R x im) (hR : ∀ σ, R' σ → R σ) : Img.Ok q α R' x im := by
+  rcases h with h | ⟨hb, hval⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨hb, fun σ hr hσ => hval σ (hR σ hr) hσ⟩
+
+/-- The images of the gates. -/
+def ImgsOk (q : Qcir) (α : Alpha) (R : Assignment → Prop) (imgs : Array Img) : Prop :=
   imgs.size ≤ q.gates.size ∧
-    ∀ i im, imgs[i]? = some im → Img.Ok q α (q.numVars + 1 + i) im
+    ∀ i im, imgs[i]? = some im → Img.Ok q α R (q.numVars + 1 + i) im
 
-theorem ImgsOk.empty (q : Qcir) (α : Alpha) : ImgsOk q α #[] :=
-  ⟨Nat.zero_le _, fun i im h => by simp at h⟩
+/-- The images of the variables that are not assigned. -/
+def VImgsOk (q : Qcir) (α : Alpha) (R : Assignment → Prop) (vimgs : Array Img) : Prop :=
+  vimgs.size ≤ q.numVars + 1 ∧ ∀ y im, vimgs[y]? = some im → Img.Ok q α R y im
+
+theorem ImgsOk.unknown (q : Qcir) (α : Alpha) (R : Assignment → Prop) {n : Nat}
+    (hn : n ≤ q.gates.size) : ImgsOk q α R (Array.replicate n .unknown) := by
+  refine ⟨by simpa using hn, fun i im h => ?_⟩
+  rw [Array.getElem?_replicate] at h
+  split at h
+  · cases h; exact Or.inl rfl
+  · cases h
+
+theorem VImgsOk.unknown (q : Qcir) (α : Alpha) (R : Assignment → Prop) {n : Nat}
+    (hn : n ≤ q.numVars + 1) : VImgsOk q α R (Array.replicate n .unknown) := by
+  refine ⟨by simpa using hn, fun i im h => ?_⟩
+  rw [Array.getElem?_replicate] at h
+  split at h
+  · cases h; exact Or.inl rfl
+  · cases h
 
 /-- The image of a variable or gate. -/
-def imgVar (q : Qcir) (α : Alpha) (imgs : Array Img) (v : Nat) : Img :=
+def imgVar (q : Qcir) (α : Alpha) (vimgs imgs : Array Img) (v : Nat) : Img :=
   if v ≤ q.numVars then
     match α[v]? with
     | some b => .const b
-    | none => .lit (v, true)
+    | none =>
+      match vimgs.getD v .unknown with
+      | .unknown => .lit (v, true)
+      | im => im
   else imgs.getD (v - (q.numVars + 1)) .unknown
 
-theorem imgVar_ok {q : Qcir} {α : Alpha} {imgs : Array Img} (himgs : ImgsOk q α imgs) {v : Nat}
-    (hv : v ≤ q.maxVar) : Img.Ok q α v (imgVar q α imgs v) := by
+theorem imgVar_ok {q : Qcir} {α : Alpha} {R : Assignment → Prop} {vimgs imgs : Array Img}
+    (hvimgs : VImgsOk q α R vimgs) (himgs : ImgsOk q α R imgs) {v : Nat}
+    (hv : v ≤ q.maxVar) : Img.Ok q α R v (imgVar q α vimgs imgs v) := by
   unfold imgVar
   split
   · rename_i hn
     split
     · rename_i b hb
-      exact Or.inr ⟨rfl, fun σ hσ => by rw [extend_var q σ hn]; exact hσ v b hb⟩
-    · exact Or.inr ⟨by simpa [Img.bounded] using hv, fun σ _ => by simp [Img.val, litVal]⟩
+      exact Or.inr ⟨rfl, fun σ _ hσ => by rw [extend_var q σ hn]; exact hσ v b hb⟩
+    · rw [Array.getD_eq_getD_getElem?]
+      cases h : vimgs[v]? with
+      | none => exact Img.ok_self hv
+      | some im =>
+          have := hvimgs.2 v im h
+          cases im with
+          | unknown => exact Img.ok_self hv
+          | const b => exact this
+          | lit l => exact this
   · rename_i hn
     rw [Array.getD_eq_getD_getElem?]
     cases h : imgs[v - (q.numVars + 1)]? with
@@ -113,19 +155,22 @@ theorem imgVar_ok {q : Qcir} {α : Alpha} {imgs : Array Img} (himgs : ImgsOk q �
         simpa using this
 
 /-- The image of a literal. -/
-def imgLit (q : Qcir) (α : Alpha) (imgs : Array Img) (l : Lit) : Img :=
-  (imgVar q α imgs l.1).withPol l.2
+def imgLit (q : Qcir) (α : Alpha) (vimgs imgs : Array Img) (l : Lit) : Img :=
+  (imgVar q α vimgs imgs l.1).withPol l.2
 
-theorem imgLit_ok {q : Qcir} {α : Alpha} {imgs : Array Img} (himgs : ImgsOk q α imgs) {l : Lit}
-    (hl : l.1 ≤ q.maxVar) (hu : imgLit q α imgs l ≠ .unknown) :
-    (imgLit q α imgs l).bounded q.maxVar = true ∧
-      ∀ σ, Holds α σ → litVal (q.extend σ) l = (imgLit q α imgs l).val (q.extend σ) := by
-  have hne : imgVar q α imgs l.1 ≠ .unknown := fun h => hu (by simp [imgLit, h, Img.withPol, Img.flip])
-  rcases imgVar_ok himgs hl with h | ⟨hb, hval⟩
+theorem imgLit_ok {q : Qcir} {α : Alpha} {R : Assignment → Prop} {vimgs imgs : Array Img}
+    (hvimgs : VImgsOk q α R vimgs) (himgs : ImgsOk q α R imgs) {l : Lit}
+    (hl : l.1 ≤ q.maxVar) (hu : imgLit q α vimgs imgs l ≠ .unknown) :
+    (imgLit q α vimgs imgs l).bounded q.maxVar = true ∧
+      ∀ σ, R σ → Holds α σ →
+        litVal (q.extend σ) l = (imgLit q α vimgs imgs l).val (q.extend σ) := by
+  have hne : imgVar q α vimgs imgs l.1 ≠ .unknown :=
+    fun h => hu (by simp [imgLit, h, Img.withPol, Img.flip])
+  rcases imgVar_ok hvimgs himgs hl with h | ⟨hb, hval⟩
   · exact absurd h hne
-  · refine ⟨Img.bounded_withPol hb, fun σ hσ => ?_⟩
+  · refine ⟨Img.bounded_withPol hb, fun σ hR hσ => ?_⟩
     unfold imgLit
-    rw [Img.val_withPol hne, ← hval σ hσ]
+    rw [Img.val_withPol hne, ← hval σ hR hσ]
     rfl
 
 /-! ## Folding -/
@@ -318,9 +363,10 @@ theorem foldImgs_unknown {absorb : Bool} {ims : List Img} (h : Img.unknown ∈ i
 
 /-! ## The image of a gate -/
 
-/-- The gate `v` of `q` is the conjunction (`isOr = false`) or disjunction of `c`. -/
+/-- The gate `v` of `q` is the conjunction (`isOr = false`) or disjunction of `c`, and `c` is
+not empty. -/
 def defMatches (q : Qcir) (v : Nat) (isOr : Bool) (c : List Lit) : Bool :=
-  decide (q.numVars < v) &&
+  !c.isEmpty && decide (q.numVars < v) &&
     match q.gates[v - (q.numVars + 1)]? with
     | some g => (g.kind == (if isOr then GateKind.or else GateKind.and)) && g.inputs == c
     | none => false
@@ -331,15 +377,16 @@ abbrev DefTab := Std.HashMap (Bool × List Lit) Nat
 
 def Img.guard (n : Nat) (im : Img) : Img := if im.bounded n then im else .unknown
 
-/-- The image of the gate at index `i`, from the images of the gates before it. -/
-def imgGate (q : Qcir) (tab : DefTab) (α : Alpha) (imgs : Array Img) (i : Nat) : Img :=
+/-- The image of the gate at index `i`, from the images of its inputs. -/
+def imgGate (q : Qcir) (tab : DefTab) (α : Alpha) (vimgs imgs : Array Img) (i : Nat) : Img :=
   match q.gates[i]? with
   | none => .unknown
   | some g =>
     let isOr := g.kind == GateKind.or
-    if g.inputs.all (fun l => imgLit q α imgs l == Img.lit l) then .lit (q.numVars + 1 + i, true)
+    if g.inputs.all (fun l => imgLit q α vimgs imgs l == Img.lit l) then
+      .lit (q.numVars + 1 + i, true)
     else
-      match foldImgs isOr (g.inputs.map (imgLit q α imgs)) with
+      match foldImgs isOr (g.inputs.map (imgLit q α vimgs imgs)) with
       | .const b => .const b
       | .lit l => (Img.lit l).guard q.maxVar
       | .unknown => .unknown
@@ -348,16 +395,12 @@ def imgGate (q : Qcir) (tab : DefTab) (α : Alpha) (imgs : Array Img) (i : Nat) 
         | none => .unknown
         | some v => if defMatches q v isOr c then .lit (v, true) else .unknown
 
-theorem Img.ok_self {q : Qcir} {α : Alpha} {x : Nat} (hx : x ≤ q.maxVar) :
-    Img.Ok q α x (.lit (x, true)) :=
-  Or.inr ⟨by simpa [Img.bounded] using hx, fun σ _ => by simp [Img.val, litVal]⟩
-
 theorem defMatches_spec {q : Qcir} (hwf : q.wf = true) {v : Nat} {isOr : Bool} {c : List Lit}
     (h : defMatches q v isOr c = true) :
     v ≤ q.maxVar ∧ ∀ σ, q.extend σ v =
       if isOr then c.any (litVal (q.extend σ)) else c.all (litVal (q.extend σ)) := by
   simp only [defMatches, Bool.and_eq_true, decide_eq_true_eq] at h
-  obtain ⟨hv, h⟩ := h
+  obtain ⟨⟨_, hv⟩, h⟩ := h
   split at h
   · rename_i g hg
     simp only [Bool.and_eq_true, beq_iff_eq] at h
@@ -376,18 +419,20 @@ theorem defMatches_spec {q : Qcir} (hwf : q.wf = true) {v : Nat} {isOr : Bool} {
   · cases h
 
 /-- The value of a gate from the images of its inputs. -/
-theorem gate_eval_imgs {q : Qcir} {α : Alpha} {imgs : Array Img} (himgs : ImgsOk q α imgs)
+theorem gate_eval_imgs {q : Qcir} {α : Alpha} {R : Assignment → Prop} {vimgs imgs : Array Img}
+    (hvimgs : VImgsOk q α R vimgs) (himgs : ImgsOk q α R imgs)
     {g : Gate} (hin : ∀ l ∈ g.inputs, l.1 ≤ q.maxVar)
-    (hu : Img.unknown ∉ g.inputs.map (imgLit q α imgs)) {σ : Assignment} (hσ : Holds α σ) :
+    (hu : Img.unknown ∉ g.inputs.map (imgLit q α vimgs imgs)) {σ : Assignment} (hR : R σ)
+    (hσ : Holds α σ) :
     g.eval (q.extend σ) =
       match g.kind with
-      | .and => (g.inputs.map (imgLit q α imgs)).all fun im => im.val (q.extend σ)
-      | .or => (g.inputs.map (imgLit q α imgs)).any fun im => im.val (q.extend σ) := by
+      | .and => (g.inputs.map (imgLit q α vimgs imgs)).all fun im => im.val (q.extend σ)
+      | .or => (g.inputs.map (imgLit q α vimgs imgs)).any fun im => im.val (q.extend σ) := by
   have hval : ∀ l ∈ g.inputs,
-      litVal (q.extend σ) l = (imgLit q α imgs l).val (q.extend σ) := by
+      litVal (q.extend σ) l = (imgLit q α vimgs imgs l).val (q.extend σ) := by
     intro l hl
-    have hne : imgLit q α imgs l ≠ .unknown := fun h => hu (h ▸ List.mem_map_of_mem hl)
-    exact (imgLit_ok himgs (hin l hl) hne).2 σ hσ
+    have hne : imgLit q α vimgs imgs l ≠ .unknown := fun h => hu (h ▸ List.mem_map_of_mem hl)
+    exact (imgLit_ok hvimgs himgs (hin l hl) hne).2 σ hR hσ
   unfold Gate.eval
   cases g.kind
   · simp only [List.all_map]
@@ -400,12 +445,13 @@ theorem gate_eval_imgs {q : Qcir} {α : Alpha} {imgs : Array Img} (himgs : ImgsO
     exact ⟨fun ⟨l, hl, H⟩ => ⟨l, hl, hval l hl ▸ H⟩, fun ⟨l, hl, H⟩ => ⟨l, hl, (hval l hl).symm ▸ H⟩⟩
 
 /-- What folding the inputs of the gate at index `i` gives is the value of the gate. -/
-theorem fold_gate {q : Qcir} (hwf : q.wf = true) {α : Alpha} {imgs : Array Img}
-    (himgs : ImgsOk q α imgs) {i : Nat} {g : Gate} (hg : q.gates[i]? = some g)
-    {σ : Assignment} (hσ : Holds α σ) :
-    (foldImgs (g.kind == GateKind.or) (g.inputs.map (imgLit q α imgs))).Means (q.extend σ)
+theorem fold_gate {q : Qcir} (hwf : q.wf = true) {α : Alpha} {R : Assignment → Prop}
+    {vimgs imgs : Array Img} (hvimgs : VImgsOk q α R vimgs) (himgs : ImgsOk q α R imgs)
+    {i : Nat} {g : Gate} (hg : q.gates[i]? = some g) {σ : Assignment} (hR : R σ)
+    (hσ : Holds α σ) :
+    (foldImgs (g.kind == GateKind.or) (g.inputs.map (imgLit q α vimgs imgs))).Means (q.extend σ)
       (q.extend σ (q.numVars + 1 + i)) (g.kind == GateKind.and) := by
-  by_cases hu : Img.unknown ∈ g.inputs.map (imgLit q α imgs)
+  by_cases hu : Img.unknown ∈ g.inputs.map (imgLit q α vimgs imgs)
   · rw [foldImgs_unknown hu]; trivial
   · have hg' : q.gates.toList[i]? = some g := by rw [Array.getElem?_toList]; exact hg
     have hlt : i < q.gates.size := (Array.getElem?_eq_some_iff.mp hg).1
@@ -415,14 +461,15 @@ theorem fold_gate {q : Qcir} (hwf : q.wf = true) {α : Alpha} {imgs : Array Img}
       have := (gatesWf_get hwfg hg' l hl).2
       simp only [maxVar]
       vomega
-    rw [extend_consistent hwf σ i g hg', gate_eval_imgs himgs hin hu hσ]
+    rw [extend_consistent hwf σ i g hg', gate_eval_imgs hvimgs himgs hin hu hR hσ]
     cases hk : g.kind
     · exact foldImgs_and _ _
     · exact foldImgs_or _ _
 
-theorem imgGate_ok {q : Qcir} (hwf : q.wf = true) (tab : DefTab) {α : Alpha} {imgs : Array Img}
-    (himgs : ImgsOk q α imgs) (i : Nat) :
-    Img.Ok q α (q.numVars + 1 + i) (imgGate q tab α imgs i) := by
+theorem imgGate_ok {q : Qcir} (hwf : q.wf = true) (tab : DefTab) {α : Alpha}
+    {R : Assignment → Prop} {vimgs imgs : Array Img} (hvimgs : VImgsOk q α R vimgs)
+    (himgs : ImgsOk q α R imgs) (i : Nat) :
+    Img.Ok q α R (q.numVars + 1 + i) (imgGate q tab α vimgs imgs i) := by
   unfold imgGate
   split
   · exact Or.inl rfl
@@ -431,19 +478,19 @@ theorem imgGate_ok {q : Qcir} (hwf : q.wf = true) (tab : DefTab) {α : Alpha} {i
     simp only
     split
     · exact Img.ok_self (by simp only [maxVar]; omega)
-    · have hfold := fun σ (hσ : Holds α σ) => fold_gate hwf himgs hg hσ
+    · have hfold := fun σ (hR : R σ) (hσ : Holds α σ) => fold_gate hwf hvimgs himgs hg hR hσ
       split
       · rename_i b hres
-        refine Or.inr ⟨rfl, fun σ hσ => ?_⟩
-        have := hfold σ hσ
+        refine Or.inr ⟨rfl, fun σ hR hσ => ?_⟩
+        have := hfold σ hR hσ
         rw [hres] at this
         exact this
       · rename_i l hres
         unfold Img.guard
         split
         · rename_i hb
-          refine Or.inr ⟨hb, fun σ hσ => ?_⟩
-          have := hfold σ hσ
+          refine Or.inr ⟨hb, fun σ hR hσ => ?_⟩
+          have := hfold σ hR hσ
           rw [hres] at this
           exact this
         · exact Or.inl rfl
@@ -455,8 +502,8 @@ theorem imgGate_ok {q : Qcir} (hwf : q.wf = true) (tab : DefTab) {α : Alpha} {i
           split
           · rename_i hm
             obtain ⟨hv, hval⟩ := defMatches_spec hwf hm
-            refine Or.inr ⟨by simpa [Img.bounded] using hv, fun σ hσ => ?_⟩
-            have := hfold σ hσ
+            refine Or.inr ⟨by simpa [Img.bounded] using hv, fun σ hR hσ => ?_⟩
+            have := hfold σ hR hσ
             rw [hres] at this
             simp only [FoldRes.Means] at this
             rw [this]
@@ -465,67 +512,254 @@ theorem imgGate_ok {q : Qcir} (hwf : q.wf = true) (tab : DefTab) {α : Alpha} {i
             cases hk : g.kind <;> simp
           · exact Or.inl rfl
 
-/-! ## The images of the gates in order -/
+/-! ## The same for a formula with other constants -/
 
-/-- Stores the image of the gate at index `i`, which is at most the number of images. -/
-def setImg (imgs : Array Img) (i : Nat) (im : Img) : Array Img :=
-  if i < imgs.size then imgs.setIfInBounds i im else if i = imgs.size then imgs.push im else imgs
+theorem imgLit_congr {q q' : Qcir} (h : q'.numVars = q.numVars) (α : Alpha)
+    (vimgs imgs : Array Img) (l : Lit) : imgLit q' α vimgs imgs l = imgLit q α vimgs imgs l := by
+  simp only [imgLit, imgVar, h]
 
-theorem ImgsOk.setImg {q : Qcir} {α : Alpha} {imgs : Array Img} (h : ImgsOk q α imgs) {i : Nat}
-    {im : Img} (hi : i < q.gates.size) (him : Img.Ok q α (q.numVars + 1 + i) im) :
-    ImgsOk q α (setImg imgs i im) := by
-  unfold Qlrup.setImg
-  split
-  · refine ⟨by rw [Array.size_setIfInBounds]; exact h.1, fun j im' hj => ?_⟩
-    rw [Array.getElem?_setIfInBounds] at hj
+theorem defMatches_congr {q q' : Qcir} {S : Nat → Prop} (h : Sim q q' S) (v : Nat) (isOr : Bool)
+    (c : List Lit) : defMatches q' v isOr c = defMatches q v isOr c := by
+  unfold defMatches
+  rw [h.nv]
+  by_cases hs : S (v - (q.numVars + 1))
+  · cases c with
+    | nil => rfl
+    | cons l c =>
+        have e1 : (match q'.gates[v - (q.numVars + 1)]? with
+            | some g => (g.kind == (if isOr then GateKind.or else GateKind.and)) &&
+                g.inputs == l :: c
+            | none => false) = false := by
+          split
+          · rename_i g hg; rw [h.copy' _ g hs hg]; simp
+          · rfl
+        have e2 : (match q.gates[v - (q.numVars + 1)]? with
+            | some g => (g.kind == (if isOr then GateKind.or else GateKind.and)) &&
+                g.inputs == l :: c
+            | none => false) = false := by
+          split
+          · rename_i g hg; rw [h.copy _ g hs hg]; simp
+          · rfl
+        rw [e1, e2]
+  · rw [h.same _ hs]
+
+theorem imgGate_congr {q q' : Qcir} {S : Nat → Prop} (h : Sim q q' S) (tab : DefTab) (α : Alpha)
+    (vimgs imgs : Array Img) (i : Nat) :
+    imgGate q' tab α vimgs imgs i = imgGate q tab α vimgs imgs i := by
+  have hl : ∀ l, imgLit q' α vimgs imgs l = imgLit q α vimgs imgs l := imgLit_congr h.nv α vimgs imgs
+  have hf : imgLit q' α vimgs imgs = imgLit q α vimgs imgs := funext hl
+  by_cases hs : S i
+  · unfold imgGate
+    cases hg : q.gates[i]? with
+    | none =>
+        have : q'.gates[i]? = none := by
+          rw [Array.getElem?_eq_none_iff] at hg ⊢
+          rw [h.size]; exact hg
+        rw [this]
+    | some g =>
+        obtain ⟨g', hg', _⟩ := h.get' hg
+        rw [hg']
+        simp only [h.copy i g hs hg, h.copy' i g' hs hg', List.all_nil, ite_true, h.nv]
+  · unfold imgGate
+    rw [h.same i hs]
+    simp only [hf, h.nv, h.maxVar, defMatches_congr h]
+
+/-! ## Storing images -/
+
+/-- Stores an image at an index there is. -/
+def setImg (imgs : Array Img) (i : Nat) (im : Img) : Array Img := imgs.setIfInBounds i im
+
+theorem ImgsOk.setImg {q : Qcir} {α : Alpha} {R : Assignment → Prop} {imgs : Array Img}
+    (h : ImgsOk q α R imgs) {i : Nat} {im : Img} (him : Img.Ok q α R (q.numVars + 1 + i) im) :
+    ImgsOk q α R (setImg imgs i im) := by
+  refine ⟨by rw [Qlrup.setImg, Array.size_setIfInBounds]; exact h.1, fun j im' hj => ?_⟩
+  rw [Qlrup.setImg, Array.getElem?_setIfInBounds] at hj
+  split at hj
+  · rename_i hij
+    subst hij
     split at hj
-    · rename_i hij
-      subst hij
-      cases hj; exact him
-    · exact h.2 j im' hj
-  · split
-    · rename_i hlt heq
-      refine ⟨by rw [Array.size_push]; omega, fun j im' hj => ?_⟩
-      rw [Array.getElem?_push] at hj
-      split at hj
-      · rename_i hj'
-        cases hj
-        rw [hj', ← heq]; exact him
-      · exact h.2 j im' hj
-    · exact h
+    · cases hj; exact him
+    · cases hj
+  · exact h.2 j im' hj
 
-/-- Computes the images of the gates at the indices `i, ..., i + k - 1`. -/
-def fillImgs (q : Qcir) (tab : DefTab) (α : Alpha) : Nat → Nat → Array Img → Array Img
-  | 0, _, imgs => imgs
-  | k + 1, i, imgs =>
-    if i < q.gates.size then
-      fillImgs q tab α k (i + 1) (setImg imgs i (imgGate q tab α imgs i))
-    else imgs
+theorem VImgsOk.setImg {q : Qcir} {α : Alpha} {R : Assignment → Prop} {vimgs : Array Img}
+    (h : VImgsOk q α R vimgs) {y : Nat} {im : Img} (him : Img.Ok q α R y im) :
+    VImgsOk q α R (setImg vimgs y im) := by
+  refine ⟨by rw [Qlrup.setImg, Array.size_setIfInBounds]; exact h.1, fun j im' hj => ?_⟩
+  rw [Qlrup.setImg, Array.getElem?_setIfInBounds] at hj
+  split at hj
+  · rename_i hij
+    subst hij
+    split at hj
+    · cases hj; exact him
+    · cases hj
+  · exact h.2 j im' hj
 
-theorem fillImgs_ok {q : Qcir} (hwf : q.wf = true) (tab : DefTab) {α : Alpha} :
-    ∀ (k i : Nat) {imgs : Array Img}, ImgsOk q α imgs → ImgsOk q α (fillImgs q tab α k i imgs)
-  | 0, _, _, h => h
-  | k + 1, i, imgs, h => by
-      unfold fillImgs
+/-! ## Copies of variables -/
+
+/-- The copies of variables: for a variable and the assignment of the variables before it, the
+number of the copy. -/
+abbrev CopyTab := Std.HashMap (Nat × List Lit) Nat
+
+/-- The assignment restricted to the variables before `y`. -/
+def restr (α : Alpha) (y : Nat) : List Lit :=
+  (List.range (y - 1)).filterMap fun i => (α[i + 1]?).map fun b => (i + 1, b)
+
+theorem holds_restr {α : Alpha} {σ : Assignment} (h : Holds α σ) (y : Nat) :
+    holdsB (restr α y) σ = true := by
+  rw [holdsB_spec]
+  intro l hl
+  simp only [restr, List.mem_filterMap, List.mem_range, Option.map_eq_some_iff] at hl
+  obtain ⟨i, _, b, hb, rfl⟩ := hl
+  exact h _ _ hb
+
+/-- What the table says holds in the play: every copy has the value of its variable if the
+assignment it was made under holds. -/
+def RCopy (q : Qcir) (tab : CopyTab) (σ : Assignment) : Prop :=
+  ∀ y νl d, tab[(y, νl)]? = some d → holdsB νl σ = true → σ y = q.extend σ d
+
+/-- The image of a variable that is not assigned: its copy, if there is one. -/
+def varImg (q : Qcir) (tab : CopyTab) (α : Alpha) (y : Nat) : Img :=
+  match tab[(y, restr α y)]? with
+  | some d => (Img.lit (d, true)).guard q.maxVar
+  | none => .lit (y, true)
+
+theorem varImg_ok {q : Qcir} {tab : CopyTab} {α : Alpha} {y : Nat} (hy : y ≤ q.numVars) :
+    Img.Ok q α (RCopy q tab) y (varImg q tab α y) := by
+  unfold varImg
+  split
+  · rename_i d hd
+    unfold Img.guard
+    split
+    · rename_i hb
+      refine Or.inr ⟨hb, fun σ hR hσ => ?_⟩
+      rw [extend_var q σ hy, hR y _ d hd (holds_restr hσ y)]
+      simp [Img.val, litVal]
+    · exact Or.inl rfl
+  · exact Img.ok_self (by simp only [maxVar]; omega)
+
+/-! ## Computing the images that are needed
+
+The order in which images are computed does not matter for soundness: whatever is stored is
+the image of its gate, given what was stored before. `visit` goes through the gates a gate
+depends on, inputs first, with a stack. -/
+
+structure Memo where
+  vimgs : Array Img
+  imgs : Array Img
+
+def Memo.Ok (q : Qcir) (α : Alpha) (R : Assignment → Prop) (m : Memo) : Prop :=
+  VImgsOk q α R m.vimgs ∧ ImgsOk q α R m.imgs
+
+/-- Looks up the copies of the variables among the literals that are not assigned. -/
+def ensureVars (q : Qcir) (ctab : CopyTab) (α : Alpha) (ls : List Lit) (vimgs : Array Img) :
+    Array Img :=
+  ls.foldl (init := vimgs) fun vimgs l =>
+    if l.1 ≤ q.numVars && !α.contains l.1 && vimgs.getD l.1 .unknown == .unknown then
+      setImg vimgs l.1 (varImg q ctab α l.1)
+    else vimgs
+
+theorem varImg_ok' {qc q : Qcir} {S : Nat → Prop} (h : Sim qc q S) {tab : CopyTab} {α : Alpha}
+    {R : Assignment → Prop} (hR : ∀ σ, R σ → RCopy q tab σ) {y : Nat} (hy : y ≤ q.numVars) :
+    Img.Ok q α R y (varImg qc tab α y) := by
+  have e : varImg qc tab α y = varImg q tab α y := by simp only [varImg, h.maxVar]
+  rw [e]
+  exact (varImg_ok hy).mono hR
+
+theorem ensureVars_ok {qc q : Qcir} {S : Nat → Prop} (h : Sim qc q S) {ctab : CopyTab}
+    {α : Alpha} {R : Assignment → Prop} (hR : ∀ σ, R σ → RCopy q ctab σ) :
+    ∀ (ls : List Lit) {vimgs : Array Img}, VImgsOk q α R vimgs →
+      VImgsOk q α R (ensureVars qc ctab α ls vimgs)
+  | [], _, hv => hv
+  | l :: ls, vimgs, hv => by
+      simp only [ensureVars, List.foldl_cons]
       split
-      · rename_i hi
-        exact fillImgs_ok hwf tab k (i + 1) (h.setImg hi (imgGate_ok hwf tab h i))
-      · exact h
+      · rename_i hc
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+        exact ensureVars_ok h hR ls (hv.setImg (varImg_ok' h hR (by rw [h.nv]; exact hc.1.1)))
+      · exact ensureVars_ok h hR ls hv
+
+/-- The gate at index `i` does not depend on a variable of the mask. -/
+def untouched (cones : Cones) (amask : Nat) (i : Nat) : Bool := cones.mask i &&& amask == 0
+
+def visit (q : Qcir) (cones : Cones) (amask : Nat) (tab : DefTab) (ctab : CopyTab) (α : Alpha) :
+    Nat → List Nat → Memo → Memo
+  | 0, _, m => m
+  | _ + 1, [], m => m
+  | fuel + 1, i :: rest, m =>
+    if m.imgs.getD i .unknown != .unknown then visit q cones amask tab ctab α fuel rest m
+    else
+      match q.gates[i]? with
+      | none => visit q cones amask tab ctab α fuel rest m
+      | some g =>
+        if untouched cones amask i then
+          visit q cones amask tab ctab α fuel rest
+            { m with imgs := setImg m.imgs i (.lit (q.numVars + 1 + i, true)) }
+        else
+          let pending := g.inputs.filterMap fun l =>
+            if q.numVars < l.1 && m.imgs.getD (l.1 - (q.numVars + 1)) .unknown == .unknown then
+              some (l.1 - (q.numVars + 1))
+            else none
+          if pending.isEmpty then
+            let vimgs := ensureVars q ctab α g.inputs m.vimgs
+            let im := imgGate q tab α vimgs m.imgs i
+            if im == .unknown then { m with vimgs := vimgs }
+            else
+              visit q cones amask tab ctab α fuel rest
+                { vimgs := vimgs, imgs := setImg m.imgs i im }
+          else visit q cones amask tab ctab α fuel (pending ++ i :: rest) m
+
+/-- The images are computed with the formula `qc` of the checker and are right for the ghost
+`q`. -/
+theorem visit_ok {qc q : Qcir} {S : Nat → Prop} (h : Sim qc q S) (hwf : q.wf = true)
+    {cones : Cones} {amask : Nat} {tab : DefTab} {ctab : CopyTab} {α : Alpha}
+    {R : Assignment → Prop} (hR : ∀ σ, R σ → RCopy q ctab σ) :
+    ∀ (fuel : Nat) (stack : List Nat) {m : Memo}, m.Ok q α R →
+      (visit qc cones amask tab ctab α fuel stack m).Ok q α R
+  | 0, _, _, hm => hm
+  | _ + 1, [], _, hm => hm
+  | fuel + 1, i :: rest, m, hm => by
+      unfold visit
+      split
+      · exact visit_ok h hwf hR fuel rest hm
+      · split
+        · exact visit_ok h hwf hR fuel rest hm
+        · rename_i g hg
+          have hlt : i < q.gates.size := by
+            rw [h.size]; exact (Array.getElem?_eq_some_iff.mp hg).1
+          split
+          · refine visit_ok h hwf hR fuel rest ⟨hm.1, hm.2.setImg ?_⟩
+            rw [← h.nv]
+            exact Img.ok_self (by simp only [maxVar]; omega)
+          · simp only
+            split
+            · have hv := ensureVars_ok h hR g.inputs hm.1
+              split
+              · exact ⟨hv, hm.2⟩
+              · refine visit_ok h hwf hR fuel rest ⟨hv, hm.2.setImg ?_⟩
+                rw [← imgGate_congr h]
+                exact imgGate_ok hwf tab hv hm.2 i
+            · exact visit_ok h hwf hR fuel _ hm
+
+theorem Memo.Ok.mono {q : Qcir} {α : Alpha} {R R' : Assignment → Prop} {m : Memo}
+    (h : m.Ok q α R) (hR : ∀ σ, R' σ → R σ) : m.Ok q α R' :=
+  ⟨⟨h.1.1, fun y im hy => (h.1.2 y im hy).mono hR⟩, ⟨h.2.1, fun i im hi => (h.2.2 i im hi).mono hR⟩⟩
 
 /-! ## One more gate -/
 
-theorem Img.Ok.addGate {q : Qcir} {α : Alpha} {x : Nat} {im : Img} (g : Gate)
-    (h : Img.Ok q α x im) (hx : x ≤ q.maxVar) : Img.Ok (q.addGate g) α x im := by
+theorem Img.Ok.addGate {q : Qcir} {α : Alpha} {R R' : Assignment → Prop} {x : Nat} {im : Img}
+    (g : Gate) (h : Img.Ok q α R x im) (hx : x ≤ q.maxVar) (hR : ∀ σ, R' σ → R σ) :
+    Img.Ok (q.addGate g) α R' x im := by
   rcases h with h | ⟨hb, hval⟩
   · exact Or.inl h
-  · refine Or.inr ⟨?_, fun σ hσ => ?_⟩
+  · refine Or.inr ⟨?_, fun σ hr hσ => ?_⟩
     · cases im with
       | const b => rfl
       | lit l =>
           simp only [Img.bounded, decide_eq_true_eq, addGate_maxVar] at hb ⊢
           vomega
       | unknown => rfl
-    · rw [addGate_extend_ne q g σ (by omega), hval σ hσ]
+    · rw [addGate_extend_ne q g σ (by omega), hval σ (hR σ hr) hσ]
       cases im with
       | const b => rfl
       | lit l =>
@@ -534,11 +768,20 @@ theorem Img.Ok.addGate {q : Qcir} {α : Alpha} {x : Nat} {im : Img} (g : Gate)
           rw [addGate_extend_ne q g σ (by vomega)]
       | unknown => rfl
 
-theorem ImgsOk.addGate {q : Qcir} {α : Alpha} {imgs : Array Img} (g : Gate)
-    (h : ImgsOk q α imgs) : ImgsOk (q.addGate g) α imgs := by
-  refine ⟨by simp only [Qcir.addGate, Array.size_push]; have := h.1; omega, fun i im hi => ?_⟩
-  have hlt : i < imgs.size := (Array.getElem?_eq_some_iff.mp hi).1
-  have := h.1
-  exact (h.2 i im hi).addGate g (by simp only [maxVar]; omega)
+/-- The images with one more gate, whose image is not known yet. -/
+theorem Memo.Ok.addGate {q : Qcir} {α : Alpha} {R R' : Assignment → Prop} {m : Memo} (g : Gate)
+    (h : m.Ok q α R) (hR : ∀ σ, R' σ → R σ) :
+    Memo.Ok (q.addGate g) α R' { m with imgs := m.imgs.push .unknown } := by
+  refine ⟨⟨h.1.1, fun y im hy => ?_⟩, ⟨?_, fun i im hi => ?_⟩⟩
+  · have hlt : y < m.vimgs.size := (Array.getElem?_eq_some_iff.mp hy).1
+    have := h.1.1
+    exact (h.1.2 y im hy).addGate g (by simp only [maxVar]; omega) hR
+  · simp only [Qcir.addGate, Array.size_push]; have := h.2.1; omega
+  · simp only [Array.getElem?_push] at hi
+    split at hi
+    · cases hi; exact Or.inl rfl
+    · have hlt : i < m.imgs.size := (Array.getElem?_eq_some_iff.mp hi).1
+      have := h.2.1
+      exact (h.2.2 i im hi).addGate g (by simp only [maxVar, addGate_numVars]; omega) hR
 
 end Qlrup

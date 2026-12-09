@@ -119,9 +119,11 @@ The solver, the trimmer, and the computation of what each gate depends on
 | `Derive.lean` | Resolution and universal reduction on sets of literals. |
 | `Check.lean` | Checks for original clauses (a clause of the encoding, possibly with additional literals) and derived clauses (a chain of resolution steps on arbitrary pivots followed by reduction; if that fails, the chain is tried again with reduction after every step). Invariant: if `q` is true, then so is the formula with a matrix `f` that implies the matrix of `q` and all clauses derived so far, read with the gates at their values. |
 | `AddGate.lean` | A formula with one more gate: its truth, the values of its gates and the masks are those of the formula before. |
-| `Image.lean` | Gates under an assignment of variables. The *image* of a gate is a constant or a literal that has the value of the gate in every play in which the assignment holds; it is computed by folding the images of the inputs, and a result with several inputs is looked up among the gates. |
+| `Copy.lean` | A true formula stays true when its matrix is strengthened by "if the assignment holds then `y = b`" for one value `b`, if the assignment covers every universal variable before the existential variable `y`. |
+| `Ghost.lean` | The formula of the checker has a gate without inputs for every copy of a variable; a *ghost* has other gates without inputs there. What the checker tests only depends on the inputs of the gates, so it holds for every ghost. |
+| `Image.lean` | Gates under an assignment of variables. The *image* of a gate is a constant or a literal that has the value of the gate in every play in which the assignment holds (and that agrees with what is known of the copies of variables); it is computed by folding the images of the inputs, and a result with several inputs is looked up among the gates. Only the gates that are needed are visited. |
 | `Inst.lean` | The instance of a clause under an assignment: the literals the assignment makes false and the images of the literals of the clause. It follows from the clause, and is then reduced as any clause. |
-| `Run.lean` | The checker for a sequence of blocks of steps, and the main theorems. The steps of lazy expansion add gates, so the state holds the formula as it is now, which is true iff the given one is. Terms are checked as clauses of the *dual* formula (quantifiers swapped, output negated): a term of `q` is the negation of a clause of `q.dual`, and `q` is true iff `q.dual` is false (`Qcir.dual_true`). |
+| `Run.lean` | The checker for a sequence of blocks of steps, and the main theorems. The steps of lazy expansion add gates, so the state holds the formula as it is now. The invariant (`InvW`): if the given formula is true, there are a ghost of that formula and a matrix `f` such that the formula with matrix `f` is true and `f` implies the matrix of the ghost, the clauses, and what the copies of variables stand for. Terms are checked as clauses of the *dual* formula (quantifiers swapped, output negated): a term of `q` is the negation of a clause of `q.dual`, and `q` is true iff `q.dual` is false (`Qcir.dual_true`). |
 | `Reader.lean` | Reads steps from text and binary proof files. Not verified. |
 | `Command.lean` | `qlrup_true` and `qlrup_false`. |
 
@@ -140,22 +142,28 @@ literals, so its proofs are checked by the same rule.
 
 miniQU's lazy expansion (`--expand`, `--expanddual`) writes three more kinds
 of steps (`doc/proof-format.md`, "Instantiation"): `e` sets an assignment of
-variables, `x` declares a copy of a gate under it, and `i` gives a constraint
-under it. The checker treats a copy as a new gate of the formula, the
-conjunction or disjunction of the images of the inputs of its base, and an
-instance as the premise with every literal replaced by its image, together
-with the literals the assignment makes false, which reduction then removes.
-Terms are instances in the dual formula, with the same gates.
+variables, `x` declares a copy of a gate or of a variable under it, and `i`
+gives a constraint under it.
 
-Not supported: a copy of a *variable* (`x` with a variable as base). miniQU
-writes one when a variable of the other quantifier is right of an assigned
-one: for `--expand` when an existential variable follows a universal one, for
-`--expanddual` when a universal variable follows an existential one. So the
-proofs that can be checked are those of `--expand --no-expanddual` for a
-prefix `exists ... forall ...` and of `--expanddual --no-expand` for
-`forall ... exists ...`. Proofs written with `--expandproof=0` or an
-`--expandmode` other than 0 use the clauses of extension steps and are
-rejected as well.
+- A copy of a gate is a new gate of the formula: the conjunction or
+  disjunction of the images of the inputs of its base.
+- A copy of an existential variable `y` is accepted if the assignment covers
+  every universal variable before `y`. Then `y` has one value in all plays in
+  which the assignment holds, a constant of the strategy
+  (`Copy.lean`, `skolem_const`). The checker cannot know the constant; its
+  formula has a gate without inputs in that place, and the invariant is about
+  the formula with the right constants (`Ghost.lean`).
+- An instance is the premise with every literal replaced by its image,
+  together with the literals the assignment makes false, which reduction then
+  removes.
+
+Terms are the same in the dual formula. The literals of an `x` step are not
+read: what a copy stands for follows from the current assignment.
+
+Not supported: the two clauses of an extension step (`o` with a copy as the
+gate, other than the clauses of the definition of a copy of a gate). Proofs
+written with `--expandproof=0` or an `--expandmode` other than 0 use them and
+are rejected.
 
 ## Restrictions
 

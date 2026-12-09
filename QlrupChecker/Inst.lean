@@ -6,8 +6,8 @@ together with the images of the literals of `K`. It follows from `K`, since in a
 `α` holds every literal has the value of its image, and in any other play one of the first
 literals is true. Reduction is then the ordinary one (`instOk_sound`).
 
-Also: the invariant survives a new gate (`Inv.addGate`), provided the clauses of the database
-are over the variables and gates there are (`DbRange`).
+The images may rely on what is known of the copies of variables (`R`), which the matrix `f`
+of the invariant implies.
 -/
 import QlrupChecker.Image
 
@@ -52,26 +52,13 @@ def inRange (n : Nat) (C : List Lit) : Bool := C.all fun l => decide (l.1 ≤ n)
 theorem inRange_spec {n : Nat} {C : List Lit} (h : inRange n C = true) : ∀ l ∈ C, l.1 ≤ n := by
   simpa [inRange] using h
 
-/-! ## A new gate -/
-
-theorem Inv.addGate {q : Qcir} {cones cones' : Cones} {db : Db} (g : Gate) (hwf : q.wf = true)
-    (hinv : Inv { q := q, cones := cones } db) (hrange : DbRange q.maxVar db) :
-    Inv { q := q.addGate g, cones := cones' } db := by
-  intro hT
-  obtain ⟨f, hf, himp, hdb⟩ := hinv ((addGate_true g hwf).mp hT)
-  refine ⟨f, hf, fun σ hσ => ?_, fun id C hC => ⟨(hdb id C hC).1, fun σ hσ => ?_⟩⟩
-  · show (q.addGate g).matrix σ = true
-    rw [addGate_matrix g hwf]; exact himp σ hσ
-  · show CNF.Clause.eval ((q.addGate g).extend σ) C = true
-    rw [addGate_clause_eval q g σ (hrange id C hC)]
-    exact (hdb id C hC).2 σ hσ
-
 /-! ## Instances -/
 
 /-- The literals of the instance of `K`, before reduction; `none` if the image of a literal is
 unknown or true. -/
-def instLits (q : Qcir) (α : Alpha) (imgs : Array Img) (K : List Lit) : Option (List Lit) :=
-  let ims := K.map (imgLit q α imgs)
+def instLits (q : Qcir) (α : Alpha) (vimgs imgs : Array Img) (K : List Lit) :
+    Option (List Lit) :=
+  let ims := K.map (imgLit q α vimgs imgs)
   if ims.contains .unknown || ims.contains (.const true) then none
   else some (α.toList.map (fun p => (p.1, !p.2)) ++ litsOf ims)
 
@@ -85,13 +72,13 @@ theorem noTaut_of_noTautSet {R : LitSet} (h : noTautSet R = true) : NoTaut R := 
   exact this hl'
 
 /-- The clause `C` contains the reduced instance of the clause `premise` under `α`. -/
-def instOk (c : Ctx) (db : Db) (α : Alpha) (imgs : Array Img) (C : List Lit) (premise : Nat) :
-    Bool :=
+def instOk (c : Ctx) (db : Db) (α : Alpha) (vimgs imgs : Array Img) (C : List Lit)
+    (premise : Nat) : Bool :=
   match db[premise]? with
   | none => false
   | some K =>
     inRange c.q.maxVar K &&
-    match instLits c.q α imgs K with
+    match instLits c.q α vimgs imgs K with
     | none => false
     | some L =>
       let R : LitSet := Std.HashSet.ofList L
@@ -109,9 +96,10 @@ theorem alphaOk_spec {q : Qcir} {α : Alpha} (h : alphaOk q α = true) : AlphaOk
   simpa using this
 
 /-- The instance before reduction follows from the premise. -/
-theorem instLits_sat {q : Qcir} {α : Alpha} {imgs : Array Img} (hα : AlphaOk q α)
-    (himgs : ImgsOk q α imgs) {K L : List Lit} (hK : ∀ l ∈ K, l.1 ≤ q.maxVar)
-    (h : instLits q α imgs K = some L) {σ : Assignment}
+theorem instLits_sat {q : Qcir} {α : Alpha} {R : Assignment → Prop} {vimgs imgs : Array Img}
+    (hα : AlphaOk q α) (hvimgs : VImgsOk q α R vimgs) (himgs : ImgsOk q α R imgs)
+    {K L : List Lit} (hK : ∀ l ∈ K, l.1 ≤ q.maxVar)
+    (h : instLits q α vimgs imgs K = some L) {σ : Assignment} (hR : R σ)
     (hσ : CNF.Clause.eval (q.extend σ) K = true) :
     SatBy (q.extend σ) (Std.HashSet.ofList L) := by
   unfold instLits at h
@@ -126,12 +114,12 @@ theorem instLits_sat {q : Qcir} {α : Alpha} {imgs : Array Img} (hα : AlphaOk q
     subst h
     by_cases hh : Holds α σ
     · obtain ⟨l, hl, hlτ⟩ := clause_eval_iff.mp hσ
-      have hmem : imgLit q α imgs l ∈ K.map (imgLit q α imgs) := List.mem_map_of_mem hl
-      have hne : imgLit q α imgs l ≠ .unknown := fun e => hunk (e ▸ hmem)
-      have hval := (imgLit_ok himgs (hK l hl) hne).2 σ hh
+      have hmem : imgLit q α vimgs imgs l ∈ K.map (imgLit q α vimgs imgs) := List.mem_map_of_mem hl
+      have hne : imgLit q α vimgs imgs l ≠ .unknown := fun e => hunk (e ▸ hmem)
+      have hval := (imgLit_ok hvimgs himgs (hK l hl) hne).2 σ hR hh
       have hlv : litVal (q.extend σ) l = true := by simpa [litVal] using hlτ
       rw [hlv] at hval
-      cases him : imgLit q α imgs l with
+      cases him : imgLit q α vimgs imgs l with
       | const b =>
           rw [him] at hval hmem
           simp only [Img.val] at hval
@@ -164,10 +152,12 @@ theorem instLits_sat {q : Qcir} {α : Alpha} {imgs : Array Img} (hα : AlphaOk q
         rw [extend_var q σ (hα v b hv)]
         cases hb : b <;> cases hs : σ v <;> simp_all
 
-theorem instOk_sound {c : Ctx} (hc : c.Valid) {db : Db} {α : Alpha} {imgs : Array Img}
-    (hα : AlphaOk c.q α) (himgs : ImgsOk c.q α imgs) {σ₀ : Assignment}
+theorem instOk_sound {c : Ctx} (hc : c.Valid) {db : Db} {α : Alpha} {R : Assignment → Prop}
+    {vimgs imgs : Array Img} (hα : AlphaOk c.q α) (hvimgs : VImgsOk c.q α R vimgs)
+    (himgs : ImgsOk c.q α R imgs) {σ₀ : Assignment}
     {f : Assignment → Bool} {C : List Lit} {premise : Nat} (hf : evalPrefixF c.q.pre σ₀ f)
-    (hdb : DbOk c.q f db) (h : instOk c db α imgs C premise = true) :
+    (hfR : ∀ σ, f σ = true → R σ)
+    (hdb : DbOk c.q f db) (h : instOk c db α vimgs imgs C premise = true) :
     NoTautL C ∧ ∃ f' : Assignment → Bool, evalPrefixF c.q.pre σ₀ f' ∧
       (∀ σ, f' σ = true → f σ = true) ∧
       ∀ σ, f' σ = true → CNF.Clause.eval (c.q.extend σ) C = true := by
@@ -183,7 +173,8 @@ theorem instOk_sound {c : Ctx} (hc : c.Valid) {db : Db} {α : Alpha} {imgs : Arr
       simp only [Bool.and_eq_true] at h
       obtain ⟨⟨hnt, hsub⟩, hntC⟩ := h
       have hR : ∀ σ, f σ = true → SatBy (c.q.extend σ) (Std.HashSet.ofList L) :=
-        fun σ hσ => instLits_sat hα himgs (inRange_spec hrange) hL ((hdb premise K hK).2 σ hσ)
+        fun σ hσ => instLits_sat hα hvimgs himgs (inRange_spec hrange) hL (hfR σ hσ)
+          ((hdb premise K hK).2 σ hσ)
       obtain ⟨f', hf', himp, hlast⟩ := reduceSet_sound hc (noTaut_of_noTautSet hnt) hf hR
       refine ⟨noTautL_of_noTautB hntC, f', hf', himp, fun σ hσ => ?_⟩
       obtain ⟨l, hl, hlσ⟩ := hlast σ hσ
@@ -191,26 +182,15 @@ theorem instOk_sound {c : Ctx} (hc : c.Valid) {db : Db} {α : Alpha} {imgs : Arr
       simp only [Std.HashSet.contains_ofList, List.contains_eq_mem, decide_eq_true_eq] at this
       exact clause_eval_iff.mpr ⟨l, this, hlσ⟩
 
-theorem Inv.addInst {c : Ctx} (hc : c.Valid) {db : Db} (hinv : Inv c db) {α : Alpha}
-    {imgs : Array Img} (hα : AlphaOk c.q α) (himgs : ImgsOk c.q α imgs)
-    (id : Nat) {C : List Lit} {premise : Nat} (h : instOk c db α imgs C premise = true) :
-    Inv c (db.insert id C) := by
-  intro hT
-  obtain ⟨f, hf, himp, hdb⟩ := hinv hT
-  obtain ⟨hnt, f', hf', himp', hC⟩ := instOk_sound hc hα himgs hf hdb h
-  exact ⟨f', hf', fun σ hσ => himp σ (himp' σ hσ), (hdb.mono himp').insert hnt hC⟩
-
-/-- If the empty clause is an instance, `q` is false. -/
-theorem refuted_inst {c : Ctx} (hc : c.Valid) {db : Db} (hinv : Inv c db) {α : Alpha}
-    {imgs : Array Img} (hα : AlphaOk c.q α) (himgs : ImgsOk c.q α imgs) {premise : Nat}
-    (h : instOk c db α imgs ([] : List Lit) premise = true) : ¬ c.q.True := by
-  intro hT
-  obtain ⟨f, hf, _, hdb⟩ := hinv hT
-  obtain ⟨_, f', hf', _, hC⟩ := instOk_sound hc hα himgs hf hdb h
-  refine not_evalPrefixF_of_false (fun σ => ?_) _ _ hf'
-  cases hσ : f' σ
-  · rfl
-  · have := hC σ hσ
-    simp at this
+/-- The test for an instance only looks at the prefix and at the number of variables. -/
+theorem instOk_congr {q q' : Qcir} (hq : q'.quants = q.quants) (hm : q'.maxVar = q.maxVar)
+    (cones : Cones) (db : Db) (α : Alpha) (vimgs imgs : Array Img) (C : List Lit)
+    (premise : Nat) :
+    instOk { q := q', cones := cones } db α vimgs imgs C premise =
+      instOk { q := q, cones := cones } db α vimgs imgs C premise := by
+  have hn : q'.numVars = q.numVars := by simp only [Qcir.numVars, hq]
+  have hl : imgLit q' α vimgs imgs = imgLit q α vimgs imgs :=
+    funext (imgLit_congr hn α vimgs imgs)
+  simp only [instOk, instLits, hm, hl, reduceSet_congr hq]
 
 end Qlrup
