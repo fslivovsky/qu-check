@@ -78,10 +78,12 @@ deletion steps so that the checker only keeps the constraints that are still
 going to be used:
 
 ```bash
-qlrup-trim --binary proof.qlrup trimmed.qlrup
+qlrup-trim --binary --formula formula.qcir proof.qlrup trimmed.qlrup
 ./qlrup-theorem.sh formula.qcir trimmed.qlrup
 ```
 
+`--formula` matters for proofs with lazy expansion: the trimmer then also
+drops the copies that nothing it keeps depends on, which are most of them.
 The memory used by the check is then bounded by a block of steps plus the
 constraints that are alive at the same time.
 
