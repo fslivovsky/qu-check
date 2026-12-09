@@ -15,8 +15,13 @@ Terms are handled by duality. A term of `q` is the negation of a clause of the d
 `q` are resolution and universal reduction for `q.dual`, and `q` is true iff `q.dual` is false
 (`dual_true`). So the checker negates the literals of terms and checks them as clauses of
 `q.dual`, in a database of their own.
+
+The steps of lazy expansion (`doc/proof-format.md`, "Instantiation") change the formula: a copy
+of a gate under the current assignment is a new gate (`QlrupChecker.AddGate`), so the state of
+the checker contains the formula as it is now, which is true iff the given one is
+(`StInv.iff`). The copies of variables are not supported; a proof with such a step is rejected.
 -/
-import QlrupChecker.Check
+import QlrupChecker.Inst
 
 namespace Qlrup
 
@@ -78,6 +83,12 @@ inductive Step where
   | orig (id : Nat) (term : Bool) (gate : Nat) (lits : List Lit)
   | derived (id : Nat) (term : Bool) (lits : List Lit) (ants : List Nat)
   | delete (ids : List Nat)
+  /-- `e`: the current assignment. -/
+  | assign (lits : List Lit)
+  /-- `x`: a copy `v` of `base` under the current assignment. -/
+  | ext (v base : Nat) (lits : List Lit)
+  /-- `i`: the instance of `premise` under the current assignment. -/
+  | inst (id : Nat) (term : Bool) (premise : Nat) (lits : List Lit)
   deriving Inhabited
 
 /-- A formula with the masks of its gates, for the formula and for its dual. -/
@@ -95,17 +106,77 @@ def Env.cC (e : Env) : Ctx := { q := e.q, cones := e.conesC }
 def Env.cT (e : Env) : Ctx := { q := e.q.dual, cones := e.conesT }
 
 def Env.ok (e : Env) : Bool :=
-  e.q.wf && conesOk e.q e.conesC && conesOk e.q.dual e.conesT
+  e.q.wf && conesOk e.q e.conesC && conesOk e.q.dual e.conesT &&
+    e.conesC.masks.size == e.q.gates.size && e.conesT.masks.size == e.q.gates.size
 
 def mkEnv (q : Qcir) : Env :=
   { q, conesC := mkCones q, conesT := mkCones q.dual, insets := mkInsets q }
 
 theorem mkInsets_dual (q : Qcir) : mkInsets q.dual = mkInsets q := rfl
 
-/-- The clauses, and the negations of the terms, that have been added. -/
+/-- What the checks rely on. -/
+structure Env.Good (e : Env) : Prop where
+  wf : e.q.wf = true
+  okC : conesOk e.q e.conesC = true
+  okT : conesOk e.q.dual e.conesT = true
+  szC : e.conesC.masks.size = e.q.gates.size
+  szT : e.conesT.masks.size = e.q.gates.size
+  ins : e.insets = mkInsets e.q
+
+theorem Env.Good.wfT {e : Env} (h : e.Good) : e.q.dual.wf = true := by
+  rw [dual_wf]; exact h.wf
+
+theorem Env.Good.vC {e : Env} (h : e.Good) : e.cC.Valid := ⟨h.wf, h.okC⟩
+
+theorem Env.Good.vT {e : Env} (h : e.Good) : e.cT.Valid := ⟨h.wfT, h.okT⟩
+
+/-- The formula with one more gate, if the gate is over what there is. -/
+def Env.addGate (e : Env) (g : Gate) : Option Env :=
+  let m := gateMask e.q.numVars e.conesC.masks g
+  if inputsOk e.q g && inputsOk e.q.dual g && newGateOk e.q e.conesC g m &&
+      newGateOk e.q.dual e.conesT g m then
+    some { q := e.q.addGate g, conesC := e.conesC.push m, conesT := e.conesT.push m,
+           insets := e.insets.push
+             (if g.inputs.length > wideGate then Std.HashSet.ofList g.inputs else ∅) }
+  else none
+
+theorem Env.addGate_spec {e e' : Env} {g : Gate} (hg : e.Good) (h : e.addGate g = some e') :
+    e'.Good ∧ e'.q = e.q.addGate g := by
+  unfold Env.addGate at h
+  simp only at h
+  split at h
+  · rename_i hchk
+    simp only [Bool.and_eq_true] at hchk
+    obtain ⟨⟨⟨hin, hinT⟩, hnC⟩, hnT⟩ := hchk
+    simp only [Option.some.injEq] at h
+    subst h
+    refine ⟨⟨addGate_wf hg.wf hin, conesOk_addGate hg.wf hg.szC hg.okC hin hnC, ?_, ?_, ?_, ?_⟩, rfl⟩
+    · exact conesOk_addGate (q := e.q.dual) hg.wfT hg.szT hg.okT hinT hnT
+    · simp only [Cones.push, Array.size_push, Qcir.addGate, hg.szC]
+    · simp only [Cones.push, Array.size_push, Qcir.addGate, hg.szT]
+    · show _ = mkInsets (e.q.addGate g)
+      rw [mkInsets_addGate, hg.ins]
+  · cases h
+
+/-- Adds `k` gates without inputs, so that the next gate gets the number wanted. -/
+def padEnv : Nat → Env → Option Env
+  | 0, e => some e
+  | k + 1, e =>
+    match e.addGate { kind := .and, inputs := [] } with
+    | none => none
+    | some e' => padEnv k e'
+
+/-- The clauses, and the negations of the terms, that have been added; the formula with the
+copies made so far; the current assignment, the images of the first gates under it, how many
+of them are up to date, and the gates by what they are. -/
 structure State where
+  env : Env
   clauses : Db := ∅
   terms : Db := ∅
+  alpha : Alpha := ∅
+  imgs : Array Img := #[]
+  front : Nat := 0
+  tab : DefTab := ∅
 
 inductive Outcome where
   | more (st : State)
@@ -114,9 +185,46 @@ inductive Outcome where
 
 def eraseMany (db : Db) (ids : List Nat) : Db := ids.foldl (fun db id => db.erase id) db
 
-def step (e : Env) (st : State) : Step → Outcome
+/-- No proof step asks for more gates without inputs than this at once. -/
+def padLimit : Nat := 1 <<< 28
+
+/-- The step `x v base`: the gate `base` under the current assignment is a gate of several
+inputs, which becomes the gate `v`. -/
+def stepExt (st : State) (v base : Nat) : Outcome :=
+  let q := st.env.q
+  if decide (q.numVars < base) && decide (base ≤ q.maxVar) && decide (q.maxVar < v) &&
+      decide (v ≤ q.maxVar + padLimit) then
+    match padEnv (v - q.maxVar - 1) st.env with
+    | none => .fail
+    | some e1 =>
+      let idx := base - (e1.q.numVars + 1)
+      let imgs := fillImgs e1.q st.tab st.alpha (idx - st.front) st.front st.imgs
+      match e1.q.gates[idx]? with
+      | none => .fail
+      | some gb =>
+        match foldImgs (gb.kind == GateKind.or) (gb.inputs.map (imgLit e1.q st.alpha imgs)) with
+        | .defn c =>
+          if v == e1.q.maxVar + 1 then
+            match e1.addGate { kind := gb.kind, inputs := c } with
+            | none => .fail
+            | some e2 =>
+              .more { st with env := e2, imgs := setImg imgs idx (.lit (v, true)),
+                              front := idx + 1,
+                              tab := st.tab.insert (gb.kind == GateKind.or, c) v }
+          else .fail
+        | _ => .fail
+  else .fail
+
+/-- The images of all gates under the current assignment. -/
+def State.fill (st : State) : State :=
+  { st with imgs := fillImgs st.env.q st.tab st.alpha (st.env.q.gates.size - st.front) st.front
+              st.imgs,
+            front := st.env.q.gates.size }
+
+def step (st : State) : Step → Outcome
   | .orig id term gate lits =>
-    if st.clauses.contains id || st.terms.contains id then .fail
+    let e := st.env
+    if st.clauses.contains id || st.terms.contains id || !inRange e.q.maxVar lits then .fail
     else if term then
       let C := lits.map negLit
       if origOk e.q.dual e.insets gate C then .more { st with terms := st.terms.insert id C } else .fail
@@ -124,7 +232,8 @@ def step (e : Env) (st : State) : Step → Outcome
       if origOk e.q e.insets gate lits then .more { st with clauses := st.clauses.insert id lits }
       else .fail
   | .derived id term lits ants =>
-    if st.clauses.contains id || st.terms.contains id then .fail
+    let e := st.env
+    if st.clauses.contains id || st.terms.contains id || !inRange e.q.maxVar lits then .fail
     else if term then
       if derive e.cT st.terms (lits.map negLit) ants then
         if lits.isEmpty then .done true
@@ -136,25 +245,43 @@ def step (e : Env) (st : State) : Step → Outcome
         else .more { st with clauses := st.clauses.insert id lits }
       else .fail
   | .delete ids =>
-    .more { clauses := eraseMany st.clauses ids, terms := eraseMany st.terms ids }
+    .more { st with clauses := eraseMany st.clauses ids, terms := eraseMany st.terms ids }
+  | .assign lits =>
+    let α : Alpha := lits.foldl (fun m l => m.insert l.1 l.2) ∅
+    if alphaOk st.env.q α then .more { st with alpha := α, imgs := #[], front := 0 } else .fail
+  | .ext v base _ => stepExt st v base
+  | .inst id term premise lits =>
+    let st := st.fill
+    let e := st.env
+    if st.clauses.contains id || st.terms.contains id || !inRange e.q.maxVar lits then .fail
+    else if term then
+      if instOk e.cT st.terms st.alpha st.imgs (lits.map negLit) premise then
+        if lits.isEmpty then .done true
+        else .more { st with terms := st.terms.insert id (lits.map negLit) }
+      else .fail
+    else
+      if instOk e.cC st.clauses st.alpha st.imgs lits premise then
+        if lits.isEmpty then .done false
+        else .more { st with clauses := st.clauses.insert id lits }
+      else .fail
 
-def runBlock (e : Env) : State → List Step → Outcome
+def runBlock : State → List Step → Outcome
   | st, [] => .more st
   | st, s :: ss =>
-    match step e st s with
-    | .more st' => runBlock e st' ss
+    match step st s with
+    | .more st' => runBlock st' ss
     | .done r => .done r
     | .fail => .fail
 
 /-- Checks the blocks `feed i`, `feed (i + 1)`, ... until an empty constraint is derived. -/
-def run (e : Env) (feed : Nat → Option (Array Step)) : State → Nat → Nat → Option Bool
+def run (feed : Nat → Option (Array Step)) : State → Nat → Nat → Option Bool
   | _, 0, _ => none
   | st, fuel + 1, i =>
     match feed i with
     | none => none
     | some block =>
-      match runBlock e st block.toList with
-      | .more st' => run e feed st' fuel (i + 1)
+      match runBlock st block.toList with
+      | .more st' => run feed st' fuel (i + 1)
       | .done r => some r
       | .fail => none
 
@@ -162,63 +289,214 @@ def run (e : Env) (feed : Nat → Option (Array Step)) : State → Nat → Nat �
 that `q` is true, and `none` if it is rejected. -/
 def check (q : Qcir) (feed : Nat → Option (Array Step)) (fuel : Nat) : Option Bool :=
   let e := mkEnv q
-  if e.ok then run e feed {} fuel 0 else none
+  if e.ok then run feed { env := e } fuel 0 else none
 
 /-! ## Soundness -/
 
-def State.Inv (e : Env) (st : State) : Prop :=
-  Qlrup.Inv e.cC st.clauses ∧ Qlrup.Inv e.cT st.terms
+namespace Qcir
+
+theorem dual_maxVar (q : Qcir) : q.dual.maxVar = q.maxVar := by
+  simp [maxVar, dual, numVars]
+
+theorem dual_extend (q : Qcir) (σ : Assignment) : q.dual.extend σ = q.extend σ := by
+  simp [extend, dual, numVars]
+
+end Qcir
+
+theorem AlphaOk.dual {q : Qcir} {α : Alpha} (h : AlphaOk q α) : AlphaOk q.dual α :=
+  fun v b hv => by rw [dual_numVars]; exact h v b hv
+
+theorem ImgsOk.dual {q : Qcir} {α : Alpha} {imgs : Array Img} (h : ImgsOk q α imgs) :
+    ImgsOk q.dual α imgs := by
+  refine ⟨h.1, fun i im hi => ?_⟩
+  rcases h.2 i im hi with hu | ⟨hb, hval⟩
+  · exact Or.inl hu
+  · refine Or.inr ⟨by rw [dual_maxVar]; exact hb, fun σ hσ => ?_⟩
+    rw [dual_extend, dual_numVars]
+    exact hval σ hσ
+
+/-- The invariant of the checker, for a proof about `q₀`. -/
+structure StInv (q₀ : Qcir) (st : State) : Prop where
+  good : st.env.Good
+  iff : st.env.q.True ↔ q₀.True
+  invC : Inv st.env.cC st.clauses
+  invT : Inv st.env.cT st.terms
+  rngC : DbRange st.env.q.maxVar st.clauses
+  rngT : DbRange st.env.q.maxVar st.terms
+  alpha : AlphaOk st.env.q st.alpha
+  imgs : ImgsOk st.env.q st.alpha st.imgs
 
 /-- What a result means. -/
 def Meaning (q : Qcir) (r : Bool) : Prop := if r then q.True else ¬ q.True
 
-theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q) {st : State}
-    (hinv : st.Inv e) (s : Step) :
-    (∀ st', step e st s = .more st' → st'.Inv e) ∧
-      (∀ r, step e st s = .done r → Meaning e.q r) := by
-  simp only [Env.ok, Bool.and_eq_true] at he
-  obtain ⟨⟨hwf, hokC⟩, hokT⟩ := he
-  have hvC : e.cC.Valid := ⟨hwf, hokC⟩
-  have hvT : e.cT.Valid := ⟨by show e.q.dual.wf = true; rw [dual_wf]; exact hwf, hokT⟩
-  obtain ⟨hC, hT⟩ := hinv
+theorem inRange_negLit {n : Nat} {lits : List Lit} (h : inRange n lits = true) :
+    ∀ l ∈ lits.map negLit, l.1 ≤ n := by
+  intro l hl
+  obtain ⟨l', hl', rfl⟩ := List.mem_map.mp hl
+  exact inRange_spec h l' hl'
+
+/-- The invariant with one more gate. -/
+theorem StInv.addGate {q₀ : Qcir} {st : State} (h : StInv q₀ st) {g : Gate} {e' : Env}
+    (he : st.env.addGate g = some e') : StInv q₀ { st with env := e' } := by
+  obtain ⟨hgood, hq⟩ := Env.addGate_spec h.good he
+  have hmax : e'.q.maxVar = st.env.q.maxVar + 1 := by rw [hq]; exact addGate_maxVar _ _
+  refine ⟨hgood, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · show e'.q.True ↔ q₀.True
+    rw [hq]; exact (addGate_true g h.good.wf).trans h.iff
+  · show Inv { q := e'.q, cones := e'.conesC } st.clauses
+    rw [hq]; exact Inv.addGate g h.good.wf h.invC h.rngC
+  · show Inv { q := e'.q.dual, cones := e'.conesT } st.terms
+    rw [hq]
+    exact Inv.addGate (q := st.env.q.dual) g h.good.wfT h.invT
+      (by rw [dual_maxVar]; exact h.rngT)
+  · show DbRange e'.q.maxVar st.clauses
+    exact h.rngC.mono (by omega)
+  · show DbRange e'.q.maxVar st.terms
+    exact h.rngT.mono (by omega)
+  · show AlphaOk e'.q st.alpha
+    rw [hq]; exact h.alpha
+  · show ImgsOk e'.q st.alpha st.imgs
+    rw [hq]; exact h.imgs.addGate g
+
+theorem StInv.pad {q₀ : Qcir} :
+    ∀ (k : Nat) {st : State} {e' : Env}, StInv q₀ st → padEnv k st.env = some e' →
+      StInv q₀ { st with env := e' }
+  | 0, st, e', h, he => by
+      simp only [padEnv, Option.some.injEq] at he
+      subst he; exact h
+  | k + 1, st, e', h, he => by
+      simp only [padEnv] at he
+      split at he
+      · cases he
+      · rename_i e1 he1
+        exact StInv.pad k (st := { st with env := e1 }) (h.addGate he1) he
+
+theorem stepExt_sound {q₀ : Qcir} {st : State} (hinv : StInv q₀ st) (v base : Nat) :
+    (∀ st', stepExt st v base = .more st' → StInv q₀ st') ∧
+      (∀ r, stepExt st v base = .done r → Meaning q₀ r) := by
+  refine ⟨fun st' h => ?_, fun r h => ?_⟩
+  · unfold stepExt at h
+    simp only at h
+    split at h
+    · rename_i hchk
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hchk
+      obtain ⟨⟨⟨hb1, hb2⟩, _⟩, _⟩ := hchk
+      split at h
+      · cases h
+      · rename_i e1 he1
+        have h1 := StInv.pad _ hinv he1
+        split at h
+        · cases h
+        · rename_i gb hgb
+          have hfill : ImgsOk e1.q st.alpha
+              (fillImgs e1.q st.tab st.alpha (base - (e1.q.numVars + 1) - st.front) st.front
+                st.imgs) :=
+            fillImgs_ok h1.good.wf st.tab _ _ h1.imgs
+          split at h
+          · rename_i c hfold
+            split at h
+            · rename_i hv
+              have hv' : v = e1.q.maxVar + 1 := by simpa using hv
+              split at h
+              · cases h
+              · rename_i e2 he2
+                cases h
+                obtain ⟨_, hq2⟩ := Env.addGate_spec h1.good he2
+                have h2 := StInv.addGate (st := { st with env := e1 }) h1 he2
+                have hidx : base - (e1.q.numVars + 1) < e1.q.gates.size :=
+                  (Array.getElem?_eq_some_iff.mp hgb).1
+                have hbase : e1.q.numVars + 1 + (base - (e1.q.numVars + 1)) ≤ e1.q.maxVar := by
+                  simp only [maxVar]; omega
+                refine { h2 with imgs := ?_ }
+                show ImgsOk e2.q st.alpha _
+                rw [hq2]
+                refine (hfill.addGate _).setImg
+                  (by simp only [Qcir.addGate, Array.size_push]; omega) ?_
+                refine Or.inr ⟨?_, fun σ hσ => ?_⟩
+                · show decide (v ≤ (e1.q.addGate _).maxVar) = true
+                  rw [addGate_maxVar, hv']
+                  simp
+                · simp only [addGate_numVars]
+                  rw [addGate_extend_ne _ _ σ (by omega)]
+                  have := fold_gate h1.good.wf hfill hgb hσ
+                  rw [hfold] at this
+                  simp only [FoldRes.Means] at this
+                  rw [this]
+                  show _ = ((e1.q.addGate _).extend σ v == true)
+                  rw [hv', addGate_extend_new]
+                  unfold Gate.eval
+                  cases hk : gb.kind <;> simp
+            · cases h
+          all_goals cases h
+    · cases h
+  · unfold stepExt at h
+    simp only at h
+    repeat (first | cases h | split at h)
+
+theorem State.fill_inv {q₀ : Qcir} {st : State} (h : StInv q₀ st) : StInv q₀ st.fill :=
+  { h with imgs := fillImgs_ok h.good.wf st.tab _ _ h.imgs }
+
+theorem step_sound {q₀ : Qcir} {st : State} (hinv : StInv q₀ st) (s : Step) :
+    (∀ st', step st s = .more st' → StInv q₀ st') ∧
+      (∀ r, step st s = .done r → Meaning q₀ r) := by
+  have hvC : st.env.cC.Valid := hinv.good.vC
+  have hvT : st.env.cT.Valid := hinv.good.vT
   cases s with
   | orig id term gate lits =>
       refine ⟨fun st' h => ?_, fun r h => ?_⟩
       · simp only [step] at h
         split at h
         · cases h
-        · split at h
+        · rename_i hpre
+          simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Bool.not_eq_true',
+            Bool.not_eq_false] at hpre
+          have hr := hpre.2
+          split at h
           · split at h
             · rename_i hok; cases h
-              exact ⟨hC, hT.addOrig hvT id (by show origOk e.q.dual (mkInsets e.q.dual) _ _ = true; rw [mkInsets_dual, ← hins]; exact hok)⟩
+              exact { hinv with
+                invT := hinv.invT.addOrig hvT id (by
+                  show origOk st.env.q.dual (mkInsets st.env.q.dual) _ _ = true
+                  rw [mkInsets_dual, ← hinv.good.ins]; exact hok)
+                rngT := hinv.rngT.insert (inRange_negLit hr) }
             · cases h
           · split at h
             · rename_i hok; cases h
-              exact ⟨hC.addOrig hvC id (by show origOk e.q (mkInsets e.q) _ _ = true; rw [← hins]; exact hok), hT⟩
+              exact { hinv with
+                invC := hinv.invC.addOrig hvC id (by
+                  show origOk st.env.q (mkInsets st.env.q) _ _ = true
+                  rw [← hinv.good.ins]; exact hok)
+                rngC := hinv.rngC.insert (inRange_spec hr) }
             · cases h
       · simp only [step] at h
-        split at h
-        · cases h
-        · split at h
-          · split at h <;> cases h
-          · split at h <;> cases h
+        repeat (first | cases h | split at h)
   | derived id term lits ants =>
       refine ⟨fun st' h => ?_, fun r h => ?_⟩
       · simp only [step] at h
         split at h
         · cases h
-        · split at h
+        · rename_i hpre
+          simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Bool.not_eq_true',
+            Bool.not_eq_false] at hpre
+          have hr := hpre.2
+          split at h
           · split at h
             · rename_i hok
               split at h
               · cases h
-              · cases h; exact ⟨hC, hT.addDerived hvT id hok⟩
+              · cases h
+                exact { hinv with
+                  invT := hinv.invT.addDerived hvT id hok
+                  rngT := hinv.rngT.insert (inRange_negLit hr) }
             · cases h
           · split at h
             · rename_i hok
               split at h
               · cases h
-              · cases h; exact ⟨hC.addDerived hvC id hok, hT⟩
+              · cases h
+                exact { hinv with
+                  invC := hinv.invC.addDerived hvC id hok
+                  rngC := hinv.rngC.insert (inRange_spec hr) }
             · cases h
       · simp only [step] at h
         split at h
@@ -231,9 +509,9 @@ theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
                 cases h
                 have hl : lits = [] := List.isEmpty_iff.mp hemp
                 subst hl
-                have hf : ¬ e.q.dual.True := refuted_sound hvT hT hok
+                have hf : ¬ st.env.q.dual.True := refuted_sound hvT hinv.invT hok
                 simp only [Meaning, ite_true]
-                exact Classical.not_not.mp fun hn => hf ((dual_true e.q).mpr hn)
+                exact hinv.iff.mp (Classical.not_not.mp fun hn => hf ((dual_true _).mpr hn))
               · cases h
             · cases h
           · split at h
@@ -243,58 +521,132 @@ theorem step_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
                 cases h
                 have hl : lits = [] := List.isEmpty_iff.mp hemp
                 subst hl
-                have hf : ¬ e.q.True := refuted_sound hvC hC hok
-                simpa [Meaning] using hf
+                have hf : ¬ st.env.q.True := refuted_sound hvC hinv.invC hok
+                simp only [Meaning]
+                exact fun hT => hf (hinv.iff.mpr hT)
               · cases h
             · cases h
   | delete ids =>
       refine ⟨fun st' h => ?_, fun r h => ?_⟩
       · simp only [step] at h
         cases h
-        exact ⟨hC.delete ids, hT.delete ids⟩
+        exact { hinv with
+          invC := hinv.invC.delete ids, invT := hinv.invT.delete ids
+          rngC := DbRange.eraseMany ids hinv.rngC, rngT := DbRange.eraseMany ids hinv.rngT }
       · simp only [step] at h
         cases h
+  | assign lits =>
+      refine ⟨fun st' h => ?_, fun r h => ?_⟩
+      · simp only [step] at h
+        split at h
+        · rename_i hok
+          cases h
+          exact { hinv with alpha := alphaOk_spec hok, imgs := ImgsOk.empty _ _ }
+        · cases h
+      · simp only [step] at h
+        split at h <;> cases h
+  | ext v base lits => exact stepExt_sound hinv v base
+  | inst id term premise lits =>
+      have hfill := State.fill_inv hinv
+      have hvC' : st.fill.env.cC.Valid := hfill.good.vC
+      have hvT' : st.fill.env.cT.Valid := hfill.good.vT
+      refine ⟨fun st' h => ?_, fun r h => ?_⟩
+      · simp only [step] at h
+        split at h
+        · cases h
+        · rename_i hpre
+          simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Bool.not_eq_true',
+            Bool.not_eq_false] at hpre
+          have hr := hpre.2
+          split at h
+          · split at h
+            · rename_i hok
+              split at h
+              · cases h
+              · cases h
+                exact { hfill with
+                  invT := hfill.invT.addInst hvT' hfill.alpha.dual hfill.imgs.dual id hok
+                  rngT := hfill.rngT.insert (inRange_negLit hr) }
+            · cases h
+          · split at h
+            · rename_i hok
+              split at h
+              · cases h
+              · cases h
+                exact { hfill with
+                  invC := hfill.invC.addInst hvC' hfill.alpha hfill.imgs id hok
+                  rngC := hfill.rngC.insert (inRange_spec hr) }
+            · cases h
+      · simp only [step] at h
+        split at h
+        · cases h
+        · split at h
+          · split at h
+            · rename_i hok
+              split at h
+              · rename_i hemp
+                cases h
+                have hl : lits = [] := List.isEmpty_iff.mp hemp
+                subst hl
+                have hf : ¬ st.fill.env.q.dual.True :=
+                  refuted_inst hvT' hfill.invT hfill.alpha.dual hfill.imgs.dual hok
+                simp only [Meaning, ite_true]
+                exact hfill.iff.mp (Classical.not_not.mp fun hn => hf ((dual_true _).mpr hn))
+              · cases h
+            · cases h
+          · split at h
+            · rename_i hok
+              split at h
+              · rename_i hemp
+                cases h
+                have hl : lits = [] := List.isEmpty_iff.mp hemp
+                subst hl
+                have hf : ¬ st.fill.env.q.True :=
+                  refuted_inst hvC' hfill.invC hfill.alpha hfill.imgs hok
+                simp only [Meaning]
+                exact fun hT => hf (hfill.iff.mpr hT)
+              · cases h
+            · cases h
 
-theorem runBlock_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q) :
-    ∀ (ss : List Step) {st : State}, st.Inv e →
-      (∀ st', runBlock e st ss = .more st' → st'.Inv e) ∧
-        (∀ r, runBlock e st ss = .done r → Meaning e.q r)
+theorem runBlock_sound {q₀ : Qcir} :
+    ∀ (ss : List Step) {st : State}, StInv q₀ st →
+      (∀ st', runBlock st ss = .more st' → StInv q₀ st') ∧
+        (∀ r, runBlock st ss = .done r → Meaning q₀ r)
   | [], st, hinv => by
       refine ⟨fun st' h => ?_, fun r h => ?_⟩
       · simp only [runBlock] at h; cases h; exact hinv
       · simp only [runBlock] at h; cases h
   | s :: ss, st, hinv => by
-      obtain ⟨hmore, hdone⟩ := step_sound he hins hinv s
+      obtain ⟨hmore, hdone⟩ := step_sound hinv s
       refine ⟨fun st' h => ?_, fun r h => ?_⟩
       · simp only [runBlock] at h
         split at h
         · rename_i st₁ hst
-          exact (runBlock_sound he hins ss (hmore st₁ hst)).1 st' h
+          exact (runBlock_sound ss (hmore st₁ hst)).1 st' h
         · cases h
         · cases h
       · simp only [runBlock] at h
         split at h
         · rename_i st₁ hst
-          exact (runBlock_sound he hins ss (hmore st₁ hst)).2 r h
+          exact (runBlock_sound ss (hmore st₁ hst)).2 r h
         · rename_i r' hst
           cases h
           exact hdone r hst
         · cases h
 
-theorem run_sound {e : Env} (he : e.ok = true) (hins : e.insets = mkInsets e.q)
-    (feed : Nat → Option (Array Step)) :
-    ∀ (fuel : Nat) (st : State) (i : Nat) {r : Bool}, st.Inv e →
-      run e feed st fuel i = some r → Meaning e.q r
+theorem run_sound {q₀ : Qcir} (feed : Nat → Option (Array Step)) :
+    ∀ (fuel : Nat) (st : State) (i : Nat) {r : Bool}, StInv q₀ st →
+      run feed st fuel i = some r → Meaning q₀ r
   | 0, _, _, _, _, h => by simp [run] at h
   | fuel + 1, st, i, r, hinv, h => by
       simp only [run] at h
       split at h
       · cases h
       · rename_i block _
-        obtain ⟨hmore, hdone⟩ := runBlock_sound he hins block.toList hinv
+        obtain ⟨hmore, hdone⟩ := runBlock_sound block.toList hinv
         split at h
         · rename_i st' hst
-          exact run_sound he hins feed fuel st' (i + 1) (hmore st' hst) h
+          exact run_sound feed fuel st' (i + 1) (hmore st' hst) h
         · rename_i r' hst
           cases h
           exact hdone r hst
@@ -305,7 +657,18 @@ theorem check_sound {q : Qcir} {feed : Nat → Option (Array Step)} {fuel : Nat}
   simp only [check] at h
   split at h
   · rename_i he
-    exact run_sound he rfl feed fuel {} 0 ⟨Inv.empty _, Inv.empty _⟩ h
+    simp only [Env.ok, Bool.and_eq_true, beq_iff_eq] at he
+    obtain ⟨⟨⟨⟨hwf, hC⟩, hT⟩, hsC⟩, hsT⟩ := he
+    refine run_sound feed fuel { env := mkEnv q } 0 ?_ h
+    exact {
+      good := ⟨hwf, hC, hT, hsC, hsT, rfl⟩
+      iff := Iff.rfl
+      invC := Inv.empty _
+      invT := Inv.empty _
+      rngC := DbRange.empty _
+      rngT := DbRange.empty _
+      alpha := fun v b hv => by simp at hv
+      imgs := ImgsOk.empty _ _ }
   · cases h
 
 /-- A proof that derives the empty clause shows that the formula is false. -/

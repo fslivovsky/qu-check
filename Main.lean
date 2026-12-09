@@ -21,12 +21,14 @@ def parseArgs : List String → Opts → Option Opts
 @[noinline] def parseIO (text : String) : IO Qcir := pure (parseQcir text)
 @[noinline] def mkEnvIO (q : Qcir) : IO Env := pure (mkEnv q)
 @[noinline] def okIO (e : Env) : IO Bool := pure e.ok
-@[noinline] def runBlockIO (e : Env) (st : State) (l : List Step) : IO Outcome :=
-  pure (runBlock e st l)
+@[noinline] def runBlockIO (st : State) (l : List Step) : IO Outcome :=
+  pure (runBlock st l)
 
 def stepId : Step → String
-  | .orig id .. | .derived id .. => s!"id {id}"
+  | .orig id .. | .derived id .. | .inst id .. => s!"id {id}"
   | .delete _ => "deletion"
+  | .assign _ => "assignment"
+  | .ext v .. => s!"extension variable {v}"
 
 /-- Re-checks the proof step by step to locate the first rejected step. -/
 partial def diagnose (e : Env) (path : String) (chunk blk : Nat) : IO String := do
@@ -40,14 +42,14 @@ partial def diagnose (e : Env) (path : String) (chunk blk : Nat) : IO String := 
         match l with
         | [] => .ok st
         | s :: l =>
-          match step e st s with
+          match step st s with
           | .more st => steps st (i + 1) l
           | .done _ => .error "done"
           | .fail => .error s!"step {i} ({stepId s}) rejected"
       match steps st n b.toList with
       | .ok st => go st (n + b.size)
       | .error m => return m
-  go {} 1
+  go { env := e } 1
 
 partial def loop (e : Env) (r : Reader) (o : Opts) (st : State) (n : Nat)
     (nO nD nX : Nat) (tCheck : Nat) : IO UInt32 := do
@@ -68,13 +70,14 @@ partial def loop (e : Env) (r : Reader) (o : Opts) (st : State) (n : Nat)
     let (a, d, x) := b.foldl (init := (0, 0, 0)) fun (a, d, x) s =>
       match s with
       | .orig .. => (a + 1, d, x)
-      | .derived .. => (a, d + 1, x)
+      | .derived .. | .inst .. => (a, d + 1, x)
       | .delete _ => (a, d, x + 1)
+      | .assign _ | .ext .. => (a, d, x)
     let nO := nO + a
     let nD := nD + d
     let nX := nX + x
     let t0 ← IO.monoMsNow
-    let out ← if o.readOnly then pure (.more st) else runBlockIO e st b.toList
+    let out ← if o.readOnly then pure (.more st) else runBlockIO st b.toList
     let t1 ← IO.monoMsNow
     let tCheck := tCheck + (t1 - t0)
     match out with
@@ -113,7 +116,7 @@ def main (args : List String) : IO UInt32 := do
   let r ← try Reader.open fp o.chunk catch err =>
     IO.println s!"s NOT VERIFIED: cannot read proof: {err}"; return 1
   let t3 ← IO.monoMsNow
-  let code ← loop e r o {} 1 0 0 0 0
+  let code ← loop e r o { env := e } 1 0 0 0 0
   if o.stats then
     let t4 ← IO.monoMsNow
     IO.eprintln s!"time total proof (read+check) {t4 - t3} ms"

@@ -236,6 +236,24 @@ private partial def readTextStep (s : RS) : IO (RS × Option Step) := do
     let (s, ids) ← readIds s
     let s ← textEnd s
     return (s, some (.delete ids))
+  | .word 101 =>
+    let (s, lits) ← readLits s
+    let s ← textEnd s
+    return (s, some (.assign lits))
+  | .word 120 =>
+    let (s, v) ← textNat s "variable"
+    let (s, base) ← textNat s "base"
+    let (s, lits) ← readLits s
+    let s ← textEnd s
+    return (s, some (.ext v base lits))
+  | .word 105 =>
+    let (s, id) ← textNat s "identifier"
+    checkId s id
+    let (s, ty) ← textType s
+    let (s, premise) ← textNat s "premise"
+    let (s, lits) ← readLits s
+    let s ← textEnd s
+    return (s, some (.inst id ty premise lits))
   | .num false id =>
     checkId s id
     let (s, ty) ← textType s
@@ -267,6 +285,21 @@ private partial def readBinStep (s : RS) : IO (RS × Option Step) := do
   else if tag == 100 then
     let (s, ids) ← readIds s
     return (s, some (.delete ids))
+  else if tag == 101 then
+    let (s, lits) ← readLits s
+    return (s, some (.assign lits))
+  else if tag == 120 then
+    let (s, v) ← binNat s
+    let (s, base) ← binNat s
+    let (s, lits) ← readLits s
+    return (s, some (.ext v base lits))
+  else if tag == 105 then
+    let (s, id) ← binNat s
+    checkId s id
+    let (s, ty) ← binType s
+    let (s, premise) ← binNat s
+    let (s, lits) ← readLits s
+    return (s, some (.inst id ty premise lits))
   else s.fail s!"unknown step tag byte {tag}"
 
 private partial def readBlock (s : RS) (maxSteps : Nat) (acc : Array Step) : IO (RS × Array Step) := do
@@ -277,6 +310,9 @@ private partial def readBlock (s : RS) (maxSteps : Nat) (acc : Array Step) : IO 
   | some (.derived id ty lits ants) =>
     if lits.isEmpty then return ({ s with done := true }, acc.push (.derived id ty lits ants))
     else readBlock s maxSteps (acc.push (.derived id ty lits ants))
+  | some (.inst id ty premise lits) =>
+    if lits.isEmpty then return ({ s with done := true }, acc.push (.inst id ty premise lits))
+    else readBlock s maxSteps (acc.push (.inst id ty premise lits))
   | some st => readBlock s maxSteps (acc.push st)
 
 /-! ### Public API -/

@@ -118,7 +118,10 @@ The solver, the trimmer, and the computation of what each gate depends on
 | `Reduce.lean` | Universal reduction. A clause is read with every gate at its value, so it is a function of the assignment of the variables. `evalPrefixF_reduce`: if the formula with matrix `f` is true, `f` implies `ψ ∨ ℓ` for a literal `ℓ` of a universal variable `u`, and `ψ` depends neither on `u` nor on an existential variable quantified after `u`, then the formula with matrix `f ∧ ψ` is true. `reduceList` removes the universal literals of a clause that no existential variable or gate of the clause depends on. |
 | `Derive.lean` | Resolution and universal reduction on sets of literals. |
 | `Check.lean` | Checks for original clauses (a clause of the encoding, possibly with additional literals) and derived clauses (a chain of resolution steps on arbitrary pivots followed by reduction; if that fails, the chain is tried again with reduction after every step). Invariant: if `q` is true, then so is the formula with a matrix `f` that implies the matrix of `q` and all clauses derived so far, read with the gates at their values. |
-| `Run.lean` | The checker for a sequence of blocks of steps, and the main theorems. Terms are checked as clauses of the *dual* formula (quantifiers swapped, output negated): a term of `q` is the negation of a clause of `q.dual`, and `q` is true iff `q.dual` is false (`Qcir.dual_true`). |
+| `AddGate.lean` | A formula with one more gate: its truth, the values of its gates and the masks are those of the formula before. |
+| `Image.lean` | Gates under an assignment of variables. The *image* of a gate is a constant or a literal that has the value of the gate in every play in which the assignment holds; it is computed by folding the images of the inputs, and a result with several inputs is looked up among the gates. |
+| `Inst.lean` | The instance of a clause under an assignment: the literals the assignment makes false and the images of the literals of the clause. It follows from the clause, and is then reduced as any clause. |
+| `Run.lean` | The checker for a sequence of blocks of steps, and the main theorems. The steps of lazy expansion add gates, so the state holds the formula as it is now, which is true iff the given one is. Terms are checked as clauses of the *dual* formula (quantifiers swapped, output negated): a term of `q` is the negation of a clause of `q.dual`, and `q` is true iff `q.dual` is false (`Qcir.dual_true`). |
 | `Reader.lean` | Reads steps from text and binary proof files. Not verified. |
 | `Command.lean` | `qlrup_true` and `qlrup_false`. |
 
@@ -132,6 +135,27 @@ variables of its own quantifier in the cone depend on. Proofs written with
 `--conedeps` reduce accordingly. A solver that places each gate variable in the
 prefix after the cone of the gate and reduces by position removes fewer
 literals, so its proofs are checked by the same rule.
+
+## Lazy expansion
+
+miniQU's lazy expansion (`--expand`, `--expanddual`) writes three more kinds
+of steps (`doc/proof-format.md`, "Instantiation"): `e` sets an assignment of
+variables, `x` declares a copy of a gate under it, and `i` gives a constraint
+under it. The checker treats a copy as a new gate of the formula, the
+conjunction or disjunction of the images of the inputs of its base, and an
+instance as the premise with every literal replaced by its image, together
+with the literals the assignment makes false, which reduction then removes.
+Terms are instances in the dual formula, with the same gates.
+
+Not supported: a copy of a *variable* (`x` with a variable as base). miniQU
+writes one when a variable of the other quantifier is right of an assigned
+one: for `--expand` when an existential variable follows a universal one, for
+`--expanddual` when a universal variable follows an existential one. So the
+proofs that can be checked are those of `--expand --no-expanddual` for a
+prefix `exists ... forall ...` and of `--expanddual --no-expand` for
+`forall ... exists ...`. Proofs written with `--expandproof=0` or an
+`--expandmode` other than 0 use the clauses of extension steps and are
+rejected as well.
 
 ## Restrictions
 
